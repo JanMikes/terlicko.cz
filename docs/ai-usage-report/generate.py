@@ -5,6 +5,7 @@ Generate a branded monthly AI-usage PDF report for the Těrlicko chatbot.
 Usage:
     ./generate.py               # last complete calendar month
     ./generate.py 2026-03       # specific month
+    ./generate.py 2026-06..2026-11   # multi-month period (inclusive)
 
 Reads data read-only from the production Postgres over SSH.
 Produces an HTML intermediate and a PDF using WeasyPrint.
@@ -13,18 +14,22 @@ Produces an HTML intermediate and a PDF using WeasyPrint.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import subprocess
 import sys
 from datetime import date, datetime
 from pathlib import Path
 
-SSH_HOST = "root@spare.srv.thedevs.cz"
-DEPLOY_DIR = "/deployment/terlicko"
+SSH_HOST = "root@lily.srv.thedevs.cz"
+DEPLOY_DIR = "/srv/terlicko"
+DB_SERVICE = "db"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 QUERY_FILE = SCRIPT_DIR / "query.sql"
 TEMPLATE_FILE = SCRIPT_DIR / "template.html"
-OUTPUT_DIR = SCRIPT_DIR / "output"
+# Outside the (public) repo on purpose: reports contain municipal usage data.
+OUTPUT_DIR = Path(os.environ.get("AI_REPORT_DIR", Path.home() / "Downloads" / "terlicko-ai-reports"))
 LOGO_WHITE_FILE = SCRIPT_DIR.parent.parent / "frontend" / "assets" / "images" / "logo-white.svg"
 
 # Těrlicko corporate palette (from frontend/assets/styles/app.css)
@@ -65,12 +70,16 @@ def previous_month() -> str:
     return f"{y:04d}-{m-1:02d}"
 
 
-def fetch_data(month: str) -> dict:
-    start, end = month_bounds(month)
+def period_bounds(first: str, last: str) -> tuple[str, str]:
+    return month_bounds(first)[0], month_bounds(last)[1]
+
+
+def fetch_data(first: str, last: str) -> dict:
+    start, end = period_bounds(first, last)
     query = QUERY_FILE.read_text(encoding="utf-8")
 
     remote = (
-        f"cd {DEPLOY_DIR} && docker compose exec -T postgres "
+        f"cd {DEPLOY_DIR} && docker compose exec -T {DB_SERVICE} "
         f"psql -U terlickodatabase -d terlicko -t -A "
         f"-v month_start={start} -v month_end={end}"
     )
@@ -104,6 +113,10 @@ def pct(num, den) -> str:
     if not den:
         return "0"
     return f"{round(num * 100 / den)}"
+
+
+CS_MONTHS_ABBR = ["", "led", "úno", "bře", "dub", "kvě", "čer",
+                  "čec", "srp", "zář", "říj", "lis", "pro"]
 
 
 def month_label(month: str) -> tuple[str, str]:
@@ -270,7 +283,9 @@ def escape(s: str) -> str:
     )
 
 
-def render(month: str, data: dict) -> str:
+def render(first: str, last: str, data: dict) -> str:
+    is_range = first != last
+    n_months = (int(last[:4]) - int(first[:4])) * 12 + int(last[5:]) - int(first[5:]) + 1
     t = data["totals"]
     daily = data["daily"]
     hourly = data["hourly"]
@@ -278,8 +293,14 @@ def render(month: str, data: dict) -> str:
     topics = data["top_topics"]
     history = data["history"]
 
-    label_nom, label_gen = month_label(month)
-    start, end = month_bounds(month)
+    if is_range:
+        (y1, m1), (y2, m2) = map(int, first.split("-")), map(int, last.split("-"))
+        left = CS_MONTHS_NOM[m1] if y1 == y2 else f"{CS_MONTHS_NOM[m1]} {y1}"
+        label_nom = f"{left} – {CS_MONTHS_NOM[m2]} {y2}"
+        label_gen = f"období {label_nom}"
+    else:
+        label_nom, label_gen = month_label(first)
+    start, end = period_bounds(first, last)
 
     # Peaks
     peak_day = max(daily, key=lambda d: d["conversations"], default=None)
@@ -291,6 +312,15 @@ def render(month: str, data: dict) -> str:
         (datetime.fromisoformat(d["day"]).strftime("%d.%m."), d["conversations"])
         for d in daily
     ]
+    if is_range:
+        # ~180 daily bars are unreadable: show one bar per month instead
+        per_month: dict[str, int] = {}
+        for d in daily:
+            per_month[d["day"][:7]] = per_month.get(d["day"][:7], 0) + d["conversations"]
+        daily_items = [
+            (f"{CS_MONTHS_ABBR[int(ym[5:])]} {ym[2:4]}", n)
+            for ym, n in sorted(per_month.items())
+        ]
     # Hourly chart 0..23
     hourly_map = {h["hour"]: h["conversations"] for h in hourly}
     hourly_items = [(f"{h}", hourly_map.get(h, 0)) for h in range(24)]
@@ -298,8 +328,6 @@ def render(month: str, data: dict) -> str:
     wd_map = {w["dow"]: w["conversations"] for w in weekday}
     weekday_items = [(CS_WEEKDAY_SHORT[i], wd_map.get(i + 1, 0)) for i in range(7)]
     # History line chart (last 12 months max)
-    CS_MONTHS_ABBR = ["", "led", "úno", "bře", "dub", "kvě", "čer",
-                      "čec", "srp", "zář", "říj", "lis", "pro"]
     history = history[-12:]
 
     def _hlabel(ym: str) -> str:
@@ -312,6 +340,11 @@ def render(month: str, data: dict) -> str:
         "REPORT_TITLE": f"AI asistent – {label_nom}",
         "MONTH_LABEL": label_nom,
         "MONTH_LABEL_GEN": label_gen,
+        "OVERVIEW_HEADING": "Přehled období" if is_range else "Přehled měsíce",
+        "ACTIVITY_HEADING": "Aktivita po měsících" if is_range else "Denní aktivita v průběhu měsíce",
+        "REPORT_KIND": "Report za období" if is_range else "Měsíční report",
+        "COVER_KIND": "Půlroční" if n_months == 6 else ("Souhrnný" if is_range else "Měsíční"),
+        "PERIOD_THIS": "v tomto období" if is_range else "tento měsíc",
 
         "T_CONVERSATIONS":     fmt_int(t["conversations"]),
         "T_UNIQUE_VISITORS":   fmt_int(t["unique_visitors"]),
@@ -346,7 +379,7 @@ def render(month: str, data: dict) -> str:
         "PEAK_DOW":        CS_WEEKDAY_LONG[peak_dow["dow"] - 1] if peak_dow else "—",
         "PEAK_DOW_COUNT":  fmt_int(peak_dow["conversations"]) if peak_dow else "0",
 
-        "CHART_DAILY":   svg_bar_chart(daily_items, height_px=140),
+        "CHART_DAILY":   svg_bar_chart(daily_items, height_px=140, **({"bar_color": "#1c5d99"} if is_range else {})),
         "CHART_WEEKDAY": svg_bar_chart(weekday_items, height_px=120, bar_color="#1c5d99"),
         "CHART_HOURLY":  svg_bar_chart(hourly_items, height_px=120, bar_color="#1c5d99"),
         "CHART_HISTORY": svg_line_chart(history_items, height_px=160),
@@ -364,21 +397,25 @@ def render(month: str, data: dict) -> str:
 
 
 def main(argv: list[str]) -> int:
-    month = argv[1] if len(argv) > 1 else previous_month()
+    arg = argv[1] if len(argv) > 1 else previous_month()
+    first, _, last = arg.partition("..")
+    last = last or first
     try:
-        datetime.strptime(month, "%Y-%m")
+        if datetime.strptime(first, "%Y-%m") > datetime.strptime(last, "%Y-%m"):
+            raise ValueError
     except ValueError:
-        print(f"Invalid month: {month!r}. Use YYYY-MM.", file=sys.stderr)
+        print(f"Invalid period: {arg!r}. Use YYYY-MM or YYYY-MM..YYYY-MM.", file=sys.stderr)
         return 1
+    month = first if first == last else f"{first}_{last}"
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     print(f"Fetching data for {month} …")
-    data = fetch_data(month)
+    data = fetch_data(first, last)
 
-    html = render(month, data)
+    html = render(first, last, data)
 
-    html_path = OUTPUT_DIR / f"ai-usage-{month}.html"
+    html_path = Path(tempfile.gettempdir()) / f"ai-usage-{month}.html"
     pdf_path  = OUTPUT_DIR / f"ai-usage-{month}.pdf"
     html_path.write_text(html, encoding="utf-8")
     print(f"HTML: {html_path}")

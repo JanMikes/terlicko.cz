@@ -8,6 +8,9 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 readonly final class OpenAiChatService
 {
+    private const int MAX_OUTPUT_TOKENS = 1000;
+    private const float TEMPERATURE = 0.7;
+
     private const SYSTEM_PROMPT = <<<'PROMPT'
 Jsi pomocný asistent pro obec Těrlicko (Česká republika). Odpovídáš na otázky o službách obce, událostech a oficiálních informacích. Jsi integrován do oficiálních webových stránek obce (terlicko.cz).
 
@@ -69,8 +72,16 @@ PROMPT;
 
     public function __construct(
         private HttpClientInterface $openaiClient,
-        private string $chatModel,
+        private ModelProfile $chatModel,
     ) {
+    }
+
+    /**
+     * Same prompt and pipeline, different model — used by `ai:eval` to compare models.
+     */
+    public function withModel(ModelProfile $model): self
+    {
+        return new self($this->openaiClient, $model);
     }
 
     /**
@@ -95,10 +106,8 @@ PROMPT;
 
         $response = $this->openaiClient->request('POST', 'chat/completions', [
             'json' => [
-                'model' => $this->chatModel,
+                ...$this->chatModel->requestParams(self::MAX_OUTPUT_TOKENS, self::TEMPERATURE),
                 'messages' => $allMessages,
-                'temperature' => 0.7,
-                'max_tokens' => 1000,
             ],
         ]);
 
@@ -142,34 +151,63 @@ PROMPT;
 
         $response = $this->openaiClient->request('POST', 'chat/completions', [
             'json' => [
-                'model' => $this->chatModel,
+                ...$this->chatModel->requestParams(self::MAX_OUTPUT_TOKENS, self::TEMPERATURE),
                 'messages' => $allMessages,
-                'temperature' => 0.7,
-                'max_tokens' => 1000,
                 'stream' => true,
             ],
         ]);
 
+        // Network chunks do not align with SSE lines: a `data:` line is often cut between
+        // two chunks. Keep the unfinished tail in a buffer and only decode complete lines,
+        // otherwise both halves fail to decode and the token is silently lost.
+        $buffer = '';
         foreach ($this->openaiClient->stream($response) as $chunk) {
-            $content = $chunk->getContent();
+            $buffer .= $chunk->getContent();
 
-            // Parse SSE format: "data: {...}\n\n"
-            $lines = explode("\n", $content);
-            foreach ($lines as $line) {
-                if (str_starts_with($line, 'data: ')) {
-                    $jsonData = substr($line, 6);
+            while (($newline = strpos($buffer, "\n")) !== false) {
+                $line = rtrim(substr($buffer, 0, $newline), "\r");
+                $buffer = substr($buffer, $newline + 1);
 
-                    if ($jsonData === '[DONE]') {
-                        break;
-                    }
-
-                    /** @var array{choices?: array<array{delta?: array{content?: string}}>}|null $parsed */
-                    $parsed = json_decode($jsonData, true);
-                    if (isset($parsed['choices'][0]['delta']['content'])) {
-                        yield (string) $parsed['choices'][0]['delta']['content'];
-                    }
+                $delta = $this->parseSseLine($line);
+                if ($delta === null) {
+                    return;
+                }
+                if ($delta !== '') {
+                    yield $delta;
                 }
             }
         }
+
+        // Stream ended without a trailing newline
+        $delta = $this->parseSseLine(rtrim($buffer, "\r"));
+        if ($delta !== null && $delta !== '') {
+            yield $delta;
+        }
+    }
+
+    /**
+     * @return string|null Content delta ('' when the line carries none), null on [DONE]
+     */
+    private function parseSseLine(string $line): ?string
+    {
+        if (!str_starts_with($line, 'data:')) {
+            return ''; // blank separator, comment or other SSE field
+        }
+
+        $jsonData = ltrim(substr($line, 5));
+        if ($jsonData === '[DONE]') {
+            return null;
+        }
+
+        try {
+            /** @var array{choices?: array<array{delta?: array{content?: string|null}}>} $parsed */
+            $parsed = json_decode($jsonData, true, flags: JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            // A complete line that is not JSON means the stream is corrupt: fail loudly
+            // instead of returning a quietly mangled answer to the citizen.
+            throw new \RuntimeException('Unparseable OpenAI stream line: ' . substr($jsonData, 0, 200), previous: $e);
+        }
+
+        return (string) ($parsed['choices'][0]['delta']['content'] ?? '');
     }
 }
