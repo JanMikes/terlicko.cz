@@ -44,6 +44,21 @@ final class VectorSearchServiceTest extends TestCase
         self::assertCount(20, VectorSearchService::applyThresholdAndLimit($results, 0.65, 5, 20));
     }
 
+    public function testDuplicateUploadsOfSameTextKeepOnlyBestRanked(): void
+    {
+        $results = [
+            ['chunk_id' => 'a', 'content' => "Dokument: plakát 1\nZveřejněno: 01.11.2026\n\nFARMÁŘSKÉ TRHY 22. 11."],
+            ['chunk_id' => 'b', 'content' => "Dokument: Zastupitelstvo\n\nStarosta: Jan Novák"],
+            ['chunk_id' => 'c', 'content' => "Dokument: plakát 1 (kopie)\nZveřejněno: 03.11.2026\n\nFarmářské   trhy 22. 11."],
+            ['chunk_id' => 'd', 'content' => "Dokument: prázdný"],
+            ['chunk_id' => 'e', 'content' => "Dokument: jiný prázdný"],
+        ];
+
+        $kept = VectorSearchService::dropDuplicateContent($results);
+
+        self::assertSame(['a', 'b', 'd', 'e'], array_column($kept, 'chunk_id'));
+    }
+
     public function testExpandQueryMatchesWholeWordsOnly(): void
     {
         // "rozpočet" contains "počet" but must not get the population expansion

@@ -251,8 +251,39 @@ readonly final class VectorSearchService
             }
         }
 
-        // 6. Apply threshold and limit
-        return self::applyThresholdAndLimit($merged, $distanceThreshold, $minResults, $limit);
+        // 6. Drop re-uploads of the same poster/PDF, then apply threshold and limit
+        return self::applyThresholdAndLimit(self::dropDuplicateContent($merged), $distanceThreshold, $minResults, $limit);
+    }
+
+    /**
+     * The same poster or PDF is often uploaded several times (different file hash, same text).
+     * Identical chunks would fill most context slots with one fact, so keep only the
+     * best-ranked copy. The "Dokument:/Zveřejněno:" header differs per upload and is ignored.
+     *
+     * @param array<array<string, mixed>> $results ordered by fused score
+     * @return list<array<string, mixed>>
+     */
+    public static function dropDuplicateContent(array $results): array
+    {
+        $seen = [];
+        $unique = [];
+
+        foreach ($results as $result) {
+            $content = is_string($result['content'] ?? null) ? $result['content'] : '';
+            $body = preg_replace('/^(Dokument|Zveřejněno|Platnost do|Termín):.*$/mu', '', $content) ?? $content;
+            $body = mb_strtolower(trim(preg_replace('/\s+/u', ' ', $body) ?? $body));
+
+            if ($body !== '') {
+                $key = md5($body);
+                if (isset($seen[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+            }
+            $unique[] = $result;
+        }
+
+        return $unique;
     }
 
     /**

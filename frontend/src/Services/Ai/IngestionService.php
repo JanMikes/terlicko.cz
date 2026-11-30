@@ -29,6 +29,12 @@ readonly final class IngestionService
 
     private const int TITLE_MAX_LENGTH = 500;
 
+    /** Less extracted text than this = scanned PDF (text drawn as images), worth OCR. */
+    private const int SCANNED_PDF_MAX_CHARS = 200;
+
+    /** Inline PDF input limit is 32 MB per request; keep well below (base64 adds a third). */
+    private const int SCANNED_PDF_MAX_BYTES = 15 * 1024 * 1024;
+
     public function __construct(
         private EntityManagerInterface $entityManager,
         private AiDocumentRepository $documentRepository,
@@ -63,11 +69,29 @@ readonly final class IngestionService
         }
 
         $text = $this->pdfParser->cleanText($this->pdfParser->extractTextIsolated($downloadUrl));
+        if (mb_strlen(trim($text)) < self::SCANNED_PDF_MAX_CHARS) {
+            $text = $this->ocrScannedPdf($downloadUrl, $sourceUrl) ?? $text;
+        }
         if (!$this->pdfParser->looksLikeProse($text)) {
             $text = ''; // drawing/map labels: keep the document (with its title) but no noise chunks
         }
 
         return $this->storeDocument($existingDocument, $sourceUrl, $title, 'pdf', $metadata, $contentHash, $text);
+    }
+
+    /**
+     * OCR a PDF whose text layer is empty (scans, text exported as images).
+     * Returns null when the file is too large to send; API errors propagate so the
+     * document is retried on the next run instead of being stored empty.
+     */
+    private function ocrScannedPdf(string $downloadUrl, string $sourceUrl): ?string
+    {
+        $bytes = $this->httpClient->request('GET', $downloadUrl)->getContent();
+        if (strlen($bytes) > self::SCANNED_PDF_MAX_BYTES) {
+            return null;
+        }
+
+        return $this->imageOcrService->extractTextFromPdf($bytes, basename((string) parse_url($sourceUrl, PHP_URL_PATH)))['text'];
     }
 
     /**
@@ -89,11 +113,6 @@ readonly final class IngestionService
 
         $title = $this->truncateTitle($title);
         $existingDocument = $this->documentRepository->findBySourceUrl($sourceUrl);
-
-        // Skip permanently failed images (unless forcing)
-        if (!$force && $existingDocument !== null && str_starts_with($existingDocument->getContentHash(), 'failed:')) {
-            return $this->result('skipped', 'Previously failed image');
-        }
 
         $fileHash = $this->documentHasher->hashUrl($downloadUrl);
 
