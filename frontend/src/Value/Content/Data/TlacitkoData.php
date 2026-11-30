@@ -7,7 +7,7 @@ namespace Terlicko\Web\Value\Content\Data;
 /**
  * @phpstan-import-type OdkazDataArray from OdkazData
  * @phpstan-type TlacitkoDataArray array{
- *     Text: null|string,
+ *     Text?: null|string,
  *     Odkaz: null|OdkazDataArray,
  *     Styl: null|string,
  * }

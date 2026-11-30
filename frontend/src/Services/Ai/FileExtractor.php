@@ -30,7 +30,7 @@ readonly final class FileExtractor
     public function extractAllPdfFiles(): array
     {
         // Get all PDF files from Strapi upload API
-        /** @var array<array{id: int, name: string, alternativeText: string|null, caption: string|null, ext: string, mime: string, size: float, url: string, createdAt: string}> $files */
+        /** @var array<array{id: int, name: string, alternativeText?: string|null, caption: string|null, ext: string, mime: string, size: float, url: string, createdAt: string}> $files */
         $files = $this->strapiApiClient->getApiResource(
             'upload/files',
             0,
@@ -74,7 +74,7 @@ readonly final class FileExtractor
         $extensions = ['.jpg', '.jpeg', '.png', '.gif', '.webp'];
 
         foreach ($extensions as $ext) {
-            /** @var array<array{id: int, name: string, alternativeText: string|null, caption: string|null, ext: string, mime: string, size: float, url: string, createdAt: string}> $files */
+            /** @var array<array{id: int, name: string, alternativeText?: string|null, caption: string|null, ext: string, mime: string, size: float, url: string, createdAt: string}> $files */
             $files = $this->strapiApiClient->getApiResource(
                 'upload/files',
                 0,
