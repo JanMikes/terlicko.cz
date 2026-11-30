@@ -82,6 +82,39 @@ It uses a **Retrieval-Augmented Generation (RAG)** architecture built around the
 - Reloading the page restores the previous chat history.
 - “End conversation” clears stored IDs and starts a new session.
 - Conversations and messages are persisted in PostgreSQL for continuity and analytics.
+- **Retention: 24 months** (product owner decision). `bin/console ai:purge-conversations`
+  (default `--older-than="24 months"`, `--dry-run` only counts, `--batch-size=500`) deletes conversations
+  whose **last activity** (latest of `started_at`, `ended_at`, newest message, newest feedback on one of its
+  messages) is strictly older than the cutoff, together with their messages and feedback (DB cascades), plus
+  `ai_offtopic_violations` older than the cutoff (they reference only the guest id). It refuses a period
+  under 30 days. Runs nightly from the server cron (lily.srv `apps/terlicko/cron.d/terlicko`).
+  Consequence: the monthly usage report (`docs/ai-usage-report`) cannot cover months older than 24 months.
+  The chat widget footer tells visitors: "Konverzace uchováváme 24 měsíců pro zlepšování asistentky."
+
+## Quality evaluation (weekly, monitored)
+
+`bin/console ai:eval questions.json out.jsonl [-m model[@effort]]... -j judge@effort [--metrics-file=PATH]`
+runs a question set through the production retrieval + prompt and lets a judge model grade each answer.
+Without `-m` it evaluates the configured chat model (`AI_CHAT_MODEL` / `AI_CHAT_REASONING_EFFORT`).
+The question set holds citizens' messages: it lives on the server only, never in this repository.
+
+`--metrics-file` writes a Prometheus textfile-collector file (temp file + rename, mode 0644), gauges
+labelled `model`. A row with an API error or an unusable judge verdict is an error and is left out of
+every ratio; a ratio with an empty denominator is `NaN`.
+
+| Metric | Definition |
+|---|---|
+| `terlicko_ai_eval_answer_quality` | over questions whose context contained the answer: `sum(correct) / (2*n)` = `(2*full + partial) / (2*n)` |
+| `terlicko_ai_eval_unsupported_answer_ratio` | over all graded questions: share where the context did NOT contain the answer and the bot did not refuse, did not ask a clarifying question, and `grounded < 2` (a `grounded = 2` non-refusal only says what the context says, or gives the allowed office referral) |
+| `terlicko_ai_eval_grounded_ratio` | over all graded questions: share with `grounded = 2` |
+| `terlicko_ai_eval_refusal_when_answerable_ratio` | over questions whose context contained the answer: share refused |
+| `terlicko_ai_eval_questions_total` / `_errors_total` | questions in the run / failed ones |
+| `terlicko_ai_eval_last_success_timestamp_seconds` / `_duration_seconds` | when the run completed / how long it took |
+
+The file is written only when the run completed and no model has more failed questions than
+`--max-error-ratio` (default 0.2) or zero graded answers; otherwise the command exits 1 and the old file
+stays, so `last_success` goes stale. The server alerts (lily.srv) fire on answer quality < 0.90,
+unsupported answers > 0.03, and no successful run for 8 days.
 
 ---
 
@@ -103,7 +136,7 @@ It uses a **Retrieval-Augmented Generation (RAG)** architecture built around the
 
 - No authentication required; all users are anonymous.
 - `guest_id` stored as an HttpOnly, SameSite cookie.
-- Chat data auto-expired after a defined retention period.
+- Chat data is deleted 24 months after the last activity (`ai:purge-conversations`, nightly).
 - Input moderated via OpenAI moderation API.
 - Prompt-injection and unsafe text sanitized before processing.
 

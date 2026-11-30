@@ -7,6 +7,10 @@ consistent branding and layout — only the numbers change.
 The **PDF itself is in Czech** (it is sent to the municipality as the end customer).
 This guide is in English for internal / developer use.
 
+> **Retention limit:** conversations are deleted 24 months after their last activity
+> (`ai:purge-conversations`, see `docs/ai.md`). The report reads the live tables, so a month
+> older than 24 months can no longer be reported (accepted by the product owner).
+
 ---
 
 ## TL;DR
