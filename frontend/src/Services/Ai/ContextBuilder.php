@@ -149,6 +149,9 @@ readonly final class ContextBuilder
         // Remove bold/italic markers (keep the text)
         $content = preg_replace('/\*{1,2}([^*]+)\*{1,2}/', '$1', $content) ?? $content;
 
+        // Code fences (OCR output of older ingests) are noise for the model
+        $content = preg_replace('/^\s*```[a-z]*\s*$/mi', '', $content) ?? $content;
+
         // Normalize multiple newlines to double newlines
         $content = preg_replace('/\n{3,}/', "\n\n", $content) ?? $content;
 

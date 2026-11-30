@@ -37,7 +37,7 @@ readonly final class ImageOcrService
                                 'content' => [
                                     [
                                         'type' => 'text',
-                                        'text' => 'Extract all text from this image. Return only the extracted text exactly as it appears, preserving the original formatting and line breaks. If there is no text in the image, return an empty string.',
+                                        'text' => 'Extract all readable text from this image (posters, notices, documents). Return ONLY the text exactly as it appears, preserving line breaks, as plain text without code fences, quotes or commentary. If the image contains no meaningful text (photo, logo, decoration), return nothing at all.',
                                     ],
                                     [
                                         'type' => 'image_url',
@@ -61,7 +61,7 @@ readonly final class ImageOcrService
                 $extractedText = $data['choices'][0]['message']['content'];
 
                 return [
-                    'text' => TextSanitizer::sanitizeUtf8($extractedText),
+                    'text' => self::cleanOcrText(TextSanitizer::sanitizeUtf8($extractedText)),
                     'model' => $data['model'],
                     'tokens' => $data['usage']['total_tokens'],
                 ];
@@ -81,5 +81,23 @@ readonly final class ImageOcrService
         }
 
         throw $lastException ?? new \RuntimeException('Failed to extract text from image after retries');
+    }
+
+    /** Fewer letters than this is a photo caption fragment ("3", "10:89"), not searchable content. */
+    private const int MIN_LETTERS = 8;
+
+    /**
+     * Strip code fences the model likes to wrap output in, and treat near-empty output as "no text"
+     * so photos do not end up in the index as noise chunks.
+     */
+    public static function cleanOcrText(string $text): string
+    {
+        $text = trim(preg_replace('/^\s*```[a-z]*\s*$/mi', '', $text) ?? $text);
+
+        if (preg_match_all('/\p{L}/u', $text) < self::MIN_LETTERS) {
+            return '';
+        }
+
+        return $text;
     }
 }
