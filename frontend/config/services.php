@@ -48,7 +48,13 @@ return static function(ContainerConfigurator $configurator): void
     $services->set(PsrLogMessageProcessor::class)
         ->tag('monolog.processor');
 
-    $services->set(\Smalot\PdfParser\Parser::class);
+    // Don't keep embedded image streams (we only need text) and cap per-stream decoding:
+    // both are the usual cause of >1 GB memory on scanned/image-heavy PDFs.
+    $services->set('ai.pdf_parser_config', \Smalot\PdfParser\Config::class)
+        ->call('setRetainImageContent', [false])
+        ->call('setDecodeMemoryLimit', [64 * 1024 * 1024]);
+    $services->set(\Smalot\PdfParser\Parser::class)
+        ->args([[], service('ai.pdf_parser_config')]);
 
     $services->set(\Terlicko\Web\Services\Ai\TextChunker::class)
         ->autowire(false)
@@ -121,6 +127,9 @@ return static function(ContainerConfigurator $configurator): void
             __DIR__ . '/../src/Services/Ai/QueryNormalizerService.php',
             __DIR__ . '/../src/Services/Ai/ModelProfile.php',
         ]);
+
+    $services->get(\Terlicko\Web\Services\Ai\PdfParser::class)
+        ->arg('$projectDir', '%kernel.project_dir%');
 
     $services->get(\Terlicko\Web\Services\Ai\ConversationTitleGenerator::class)
         ->arg('$model', service('ai.model.utility'));

@@ -166,7 +166,13 @@ final class AiIngestCommand extends Command
             $io->comment('Pruning skipped (partial run or --no-prune).');
         }
 
-        $io->success(sprintf('Created %d, updated %d documents, %d chunks embedded', $stats['created'], $stats['updated'], $stats['chunks']));
+        $io->success(sprintf(
+            'Created %d, updated %d documents, %d chunks embedded (peak memory %d MB)',
+            $stats['created'],
+            $stats['updated'],
+            $stats['chunks'],
+            memory_get_peak_usage(true) >> 20,
+        ));
 
         // Non-zero exit on a blocked prune so the nightly cron alerts instead of warning forever
         return $pruneOk ? Command::SUCCESS : Command::FAILURE;
