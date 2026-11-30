@@ -195,6 +195,9 @@ readonly final class IngestionService
     }
 
     /**
+     * Replace the document's chunks. All embeddings are generated first, so a failing
+     * API call leaves the stored document (and its old hash) untouched for a retry.
+     *
      * @return IngestResult
      */
     private function storeDocument(
@@ -206,67 +209,71 @@ readonly final class IngestionService
         string $contentHash,
         string $text,
     ): array {
-        $isNew = $document === null;
-
-        if ($document === null) {
-            $document = new AiDocument(
-                sourceUrl: $sourceUrl,
-                title: $title,
-                type: $type,
-                contentHash: $contentHash,
-                metadata: $metadata->toJson(),
-            );
-            $this->entityManager->persist($document);
-        } else {
-            foreach ($document->getChunks()->toArray() as $chunk) {
-                $document->getChunks()->removeElement($chunk);
-                $this->entityManager->remove($chunk);
-            }
-            $this->entityManager->flush();
-
-            $document->updateContentHash($contentHash);
-            $document->updateDetails($title, $metadata->toJson());
-        }
-
         $header = $metadata->chunkHeader($title);
         $chunks = $text === '' ? [] : $this->textChunker->chunkText($text, $this->textChunker->estimateTokens($header) + 2);
 
-        $chunksCreated = 0;
+        $embedded = [];
         foreach ($chunks as $chunkData) {
             $chunkText = self::embeddingText($header, $chunkData['text']);
-
-            $chunk = new AiChunk(
-                document: $document,
-                content: $chunkText,
-                chunkIndex: $chunkData['index'],
-                tokenCount: $this->textChunker->estimateTokens($chunkText),
-                metadata: null,
-            );
-            $this->entityManager->persist($chunk);
-            $document->addChunk($chunk);
-
-            $embeddingData = $this->embeddingService->generateEmbedding($chunkText);
-
-            $embedding = new AiEmbedding(
-                chunk: $chunk,
-                vectorArray: $embeddingData['embedding'],
-                model: $embeddingData['model'],
-                dimensions: $embeddingData['dimensions'],
-            );
-            $this->entityManager->persist($embedding);
-            $chunk->setEmbedding($embedding);
-
-            $chunksCreated++;
-
-            // Flush every 10 chunks to avoid memory issues
-            if ($chunksCreated % 10 === 0) {
-                $this->entityManager->flush();
-            }
+            $embedded[] = [$chunkData['index'], $chunkText, $this->embeddingService->generateEmbedding($chunkText)];
         }
 
-        $this->entityManager->flush();
-        // Clear entity manager to free memory after processing document
-        $this->entityManager->clear();
+        $isNew = $document === null;
+
+        try {
+            if ($document === null) {
+                $document = new AiDocument(
+                    sourceUrl: $sourceUrl,
+                    title: $title,
+                    type: $type,
+                    contentHash: $contentHash,
+                    metadata: $metadata->toJson(),
+                );
+                $this->entityManager->persist($document);
+            } else {
+                foreach ($document->getChunks()->toArray() as $chunk) {
+                    $document->getChunks()->removeElement($chunk);
+                    $this->entityManager->remove($chunk);
+                }
+                $this->entityManager->flush();
+
+                $document->updateContentHash($contentHash);
+                $document->updateDetails($title, $metadata->toJson());
+            }
+
+            foreach ($embedded as $i => [$chunkIndex, $chunkText, $embeddingData]) {
+                $chunk = new AiChunk(
+                    document: $document,
+                    content: $chunkText,
+                    chunkIndex: $chunkIndex,
+                    tokenCount: $this->textChunker->estimateTokens($chunkText),
+                    metadata: null,
+                );
+                $this->entityManager->persist($chunk);
+                $document->addChunk($chunk);
+
+                $embedding = new AiEmbedding(
+                    chunk: $chunk,
+                    vectorArray: $embeddingData['embedding'],
+                    model: $embeddingData['model'],
+                    dimensions: $embeddingData['dimensions'],
+                );
+                $this->entityManager->persist($embedding);
+                $chunk->setEmbedding($embedding);
+
+                // Flush every 10 chunks to avoid memory issues
+                if (($i + 1) % 10 === 0) {
+                    $this->entityManager->flush();
+                }
+            }
+
+            $this->entityManager->flush();
+        } finally {
+            // Free memory, and never leave half-written entities for the next document's flush
+            $this->entityManager->clear();
+        }
+
+        $chunksCreated = count($embedded);
 
         return $this->result($isNew ? 'created' : 'updated', sprintf('Processed %d chunks', $chunksCreated), $chunksCreated);
     }

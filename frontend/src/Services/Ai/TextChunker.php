@@ -16,7 +16,7 @@ readonly final class TextChunker
     // A heading starts a new chunk once the current chunk is at least this full
     private const float HEADING_BREAK_RATIO = 0.4;
 
-    private const string HEADING_PATTERN = '/^(?:#{1,6}\s|Čl\.\s*\d|Článek\s+\d|§\s*\d|(?:ČÁST|HLAVA|Část|Hlava)\s+[\dIVXLC]|\d{1,2}(?:\.\d{1,2})*\.?\s+\p{Lu})/u';
+    private const string HEADING_PATTERN = '/^(?:#{1,6}\s|Čl\.\s*\d|Článek\s+\d|§\s*\d|(?:ČÁST|HLAVA|Část|Hlava)\s+[\dIVXLC]|\d{1,2}(?:\.\d{1,2})*\.\s+\p{Lu})/u';
 
     public function __construct(
         private int $chunkSize,

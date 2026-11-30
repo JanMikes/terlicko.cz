@@ -19,11 +19,17 @@ final class IngestionServiceTest extends KernelTestCase
     /** @var list<string> texts sent to the embeddings API */
     private array $embeddedTexts = [];
 
+    private bool $embeddingsFail = false;
+
     protected function setUp(): void
     {
         self::bootKernel();
 
         self::getContainer()->set('openai.client', new MockHttpClient(function (string $method, string $url, array $options): MockResponse {
+            if ($this->embeddingsFail) {
+                return new MockResponse('{"error":{"message":"Rate limit"}}', ['http_code' => 429]);
+            }
+
             /** @var array{input: string} $body */
             $body = json_decode(is_string($options['body'] ?? null) ? $options['body'] : '{}', true);
             $this->embeddedTexts[] = $body['input'];
@@ -61,6 +67,31 @@ final class IngestionServiceTest extends KernelTestCase
             'parent_title' => null,
         ], json_decode((string) $document->getMetadata(), true));
         self::assertCount(1, $document->getChunks());
+    }
+
+    public function testFailedEmbeddingKeepsOldVersionForRetry(): void
+    {
+        $service = self::getContainer()->get(IngestionService::class);
+        $service->ingestContentItem($this->item('Ples 2026'));
+        $oldHash = $this->document()->getContentHash();
+
+        $this->embeddingsFail = true;
+        try {
+            $service->ingestContentItem($this->item('Obecní ples 2026'));
+            self::fail('Embedding failure must propagate');
+        } catch (\RuntimeException) {
+        }
+
+        $this->embeddingsFail = false;
+        // another document is ingested (and flushed) after the failure
+        $service->ingestContentItem(new AiContentItem('Jiná akce', 'Text.', new AiDocumentMetadata('sekce', 'https://terlicko.cz/jina')));
+
+        $document = $this->document();
+        self::assertSame($oldHash, $document->getContentHash());
+        self::assertSame('Ples 2026', $document->getTitle());
+        self::assertCount(1, $document->getChunks());
+
+        self::assertSame('updated', $service->ingestContentItem($this->item('Obecní ples 2026'))['status']);
     }
 
     public function testPruneDeletesUnseenDocumentsWithTheirChunks(): void
