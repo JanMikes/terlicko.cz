@@ -59,135 +59,151 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
     /**
      * Find similar chunks with hybrid search (vector + keyword)
      *
-     * Uses ILIKE for keyword matching which works better for Czech language
-     * by matching substrings (e.g., "fotbal" matches "fotbalovému", "Fotbalový")
+     * Keyword matching uses Postgres full-text search over unaccented text ('simple' config,
+     * no language stemming): every keyword is a crude Czech stem matched as a word prefix
+     * ("odpad:*" matches "odpady", "odpadů"), and queries typed without diacritics still match.
+     * Keyword hits are ranked by the number of matched terms, then by ts_rank.
+     *
+     * Keyword-only hits (outside the vector top 100) still carry their real vector distance.
      *
      * @param array<float> $queryVector
-     * @param string $keywords
-     * @param int $limit
-     * @return array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, distance: float, keyword_rank: float, combined_score: float}>
+     * @return array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null, distance: float, keyword_rank: float, combined_score: float}>
      */
     public function findSimilarChunksHybrid(array $queryVector, string $keywords, int $limit = 10): array
     {
         $vectorString = '[' . implode(',', $queryVector) . ']';
+        $conn = $this->getEntityManager()->getConnection();
 
-        // Extract significant words for ILIKE matching
-        $keywordPatterns = $this->extractKeywordPatterns($keywords);
+        $terms = self::buildTsQueryTerms(self::extractKeywordPatterns($keywords));
 
-        // Build ILIKE conditions for keyword matching
-        $ilikeConditions = [];
-        $ilikeParams = [];
-        foreach ($keywordPatterns as $index => $pattern) {
-            $ilikeConditions[] = "c.content ILIKE :keyword_{$index}";
-            $ilikeParams["keyword_{$index}"] = '%' . $pattern . '%';
-        }
-
-        // If no significant keywords, use vector-only search with webpage boost
-        if (empty($ilikeConditions)) {
+        // No significant keywords: vector-only search
+        if ($terms === []) {
             $sql = <<<SQL
-                WITH ranked AS (
-                    SELECT
-                        c.id as chunk_id,
-                        d.id as document_id,
-                        c.content,
-                        d.source_url,
-                        d.title,
-                        d.type as document_type,
-                        c.metadata as chunk_metadata,
-                        (e.vector <=> :query_vector::vector) as distance,
-                        0::float as keyword_rank,
-                        ROW_NUMBER() OVER (ORDER BY e.vector <=> :query_vector::vector) as rank
-                    FROM ai_embeddings e
-                    INNER JOIN ai_chunks c ON c.id = e.chunk_id
-                    INNER JOIN ai_documents d ON d.id = c.document_id
-                )
                 SELECT
-                    chunk_id, document_id, content, source_url, title, document_type, chunk_metadata,
-                    distance, keyword_rank,
-                    -- Webpage boost: webpages get 50% score boost over PDFs
-                    (1.0 / (rank + 10)) * (CASE WHEN document_type = 'webpage' THEN 1.5 ELSE 1.0 END) as combined_score
-                FROM ranked
-                ORDER BY combined_score DESC
+                    c.id as chunk_id,
+                    d.id as document_id,
+                    c.content,
+                    d.source_url,
+                    d.title,
+                    d.type as document_type,
+                    d.metadata,
+                    c.metadata as chunk_metadata,
+                    (e.vector <=> :query_vector::vector) as distance,
+                    0::float as keyword_rank,
+                    0::float as combined_score
+                FROM ai_embeddings e
+                INNER JOIN ai_chunks c ON c.id = e.chunk_id
+                INNER JOIN ai_documents d ON d.id = c.document_id
+                ORDER BY e.vector <=> :query_vector::vector, c.id
                 LIMIT :limit
             SQL;
 
-            $conn = $this->getEntityManager()->getConnection();
-            $result = $conn->executeQuery($sql, [
+            /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null, distance: float, keyword_rank: float, combined_score: float}> */
+            return $conn->executeQuery($sql, [
                 'query_vector' => $vectorString,
                 'limit' => $limit,
-            ]);
-
-            /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, distance: float, keyword_rank: float, combined_score: float}> */
-            return $result->fetchAllAssociative();
+            ])->fetchAllAssociative();
         }
 
-        $ilikeWhere = implode(' OR ', $ilikeConditions);
-        // Count matching keywords to rank results
-        $matchCountExpr = implode(' + ', array_map(
-            fn($i) => "(CASE WHEN c.content ILIKE :keyword_{$i} THEN 1 ELSE 0 END)",
-            array_keys($keywordPatterns)
-        ));
+        $termParams = [];
+        $matchCountParts = [];
+        foreach ($terms as $index => $term) {
+            $termParams["term_{$index}"] = $term;
+            $matchCountParts[] = "(kw.tsv @@ to_tsquery('simple', unaccent(:term_{$index})))::int";
+        }
+        $matchCountExpr = implode(' + ', $matchCountParts);
 
         $sql = <<<SQL
             WITH vector_search AS (
                 SELECT
                     c.id as chunk_id,
                     (e.vector <=> :query_vector::vector) as distance,
-                    ROW_NUMBER() OVER (ORDER BY e.vector <=> :query_vector::vector) as rank
+                    ROW_NUMBER() OVER (ORDER BY e.vector <=> :query_vector::vector, c.id) as rank
                 FROM ai_embeddings e
                 INNER JOIN ai_chunks c ON c.id = e.chunk_id
-                ORDER BY distance
+                ORDER BY rank
                 LIMIT 100
+            ),
+            keyword_matches AS (
+                SELECT
+                    c.id as chunk_id,
+                    ({$matchCountExpr}) as matched_terms,
+                    ts_rank(kw.tsv, kw.query) as text_rank
+                FROM ai_chunks c
+                CROSS JOIN LATERAL (
+                    SELECT
+                        to_tsvector('simple', unaccent(c.content)) as tsv,
+                        to_tsquery('simple', unaccent(:ts_query)) as query
+                ) kw
+                WHERE kw.tsv @@ kw.query
             ),
             keyword_search AS (
                 SELECT
-                    c.id as chunk_id,
-                    ({$matchCountExpr})::float as keyword_rank,
-                    ROW_NUMBER() OVER (ORDER BY ({$matchCountExpr}) DESC) as rank
-                FROM ai_chunks c
-                WHERE {$ilikeWhere}
+                    chunk_id,
+                    matched_terms::float as keyword_rank,
+                    ROW_NUMBER() OVER (ORDER BY matched_terms DESC, text_rank DESC, chunk_id) as rank
+                FROM keyword_matches
+                ORDER BY rank
                 LIMIT 100
             )
             SELECT
-                COALESCE(vs.chunk_id, ks.chunk_id) as chunk_id,
+                c.id as chunk_id,
                 d.id as document_id,
                 c.content,
                 d.source_url,
                 d.title,
                 d.type as document_type,
+                d.metadata,
                 c.metadata as chunk_metadata,
-                COALESCE(vs.distance, 999) as distance,
+                COALESCE(vs.distance, (e.vector <=> :query_vector::vector), 999) as distance,
                 COALESCE(ks.keyword_rank, 0) as keyword_rank,
-                -- Weighted scoring: 55% semantic (vector), 35% keyword, plus webpage boost
-                -- Webpages get 50% boost to prioritize official website content over PDF documents
-                (0.55 * COALESCE(1.0 / (vs.rank + 10), 0) + 0.35 * COALESCE(1.0 / (ks.rank + 10), 0))
-                * (CASE WHEN d.type = 'webpage' THEN 1.5 ELSE 1.0 END) as combined_score
+                -- Weighted rank fusion: 55% semantic (vector), 35% keyword
+                (0.55 * COALESCE(1.0 / (vs.rank + 10), 0) + 0.35 * COALESCE(1.0 / (ks.rank + 10), 0)) as combined_score
             FROM vector_search vs
             FULL OUTER JOIN keyword_search ks ON vs.chunk_id = ks.chunk_id
             INNER JOIN ai_chunks c ON c.id = COALESCE(vs.chunk_id, ks.chunk_id)
             INNER JOIN ai_documents d ON d.id = c.document_id
-            ORDER BY combined_score DESC
+            LEFT JOIN ai_embeddings e ON e.chunk_id = c.id
+            ORDER BY combined_score DESC, c.id
             LIMIT :limit
         SQL;
 
-        $conn = $this->getEntityManager()->getConnection();
         $params = array_merge(
-            ['query_vector' => $vectorString, 'limit' => $limit],
-            $ilikeParams
+            ['query_vector' => $vectorString, 'limit' => $limit, 'ts_query' => implode(' | ', $terms)],
+            $termParams
         );
-        $result = $conn->executeQuery($sql, $params);
 
-        /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, distance: float, keyword_rank: float, combined_score: float}> */
-        return $result->fetchAllAssociative();
+        /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null, distance: float, keyword_rank: float, combined_score: float}> */
+        return $conn->executeQuery($sql, $params)->fetchAllAssociative();
     }
 
     /**
-     * Extract significant keywords from query for ILIKE matching
-     * Now includes stemmed versions for better matching
+     * Turn keyword patterns into tsquery terms: stems of 4+ chars match as a word prefix,
+     * shorter terms ("tj", "sk", "les") must match a whole word.
+     * Patterns contain only letters and digits, so they are safe tsquery operands.
+     *
+     * @param array<int, string> $patterns
+     * @return list<string>
+     */
+    public static function buildTsQueryTerms(array $patterns): array
+    {
+        $terms = [];
+        foreach ($patterns as $pattern) {
+            $terms[] = mb_strlen($pattern) >= 4 ? $pattern . ':*' : $pattern;
+        }
+
+        return array_values(array_unique($terms));
+    }
+
+    /**
+     * Extract significant keywords from the query, one (stemmed) pattern per word.
+     *
+     * The municipality name is skipped: the normalizer and query expansion append it to
+     * almost every query, and it appears in almost every document.
      *
      * @return array<int, string>
      */
-    private function extractKeywordPatterns(string $query): array
+    public static function extractKeywordPatterns(string $query): array
     {
         // Remove punctuation and split into words
         $cleanQuery = preg_replace('/[^\p{L}\p{N}\s]/u', ' ', $query);
@@ -240,11 +256,15 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
             'má', 'mají', 'jsou', 'bylo', 'bude',
         ];
 
-        // Filter words and add stemmed versions
         $patterns = [];
         foreach ($words as $word) {
             // Skip stop words
             if (in_array($word, $stopWords, true)) {
+                continue;
+            }
+
+            // Skip the municipality name in any form (Těrlicko, Těrlicku, těrlický, terlicko, ...)
+            if (str_starts_with($word, 'těrlick') || str_starts_with($word, 'terlick')) {
                 continue;
             }
 
@@ -254,15 +274,9 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
                 continue;
             }
 
-            // Include if it's long enough
+            // Include if it's long enough; the stem alone covers the word (prefix match)
             if (mb_strlen($word) >= 3) {
-                $patterns[] = $word;
-
-                // Also add stemmed version for better matching
-                $stemmed = $this->stemCzechWord($word);
-                if ($stemmed !== $word && mb_strlen($stemmed) >= 3) {
-                    $patterns[] = $stemmed;
-                }
+                $patterns[] = self::stemCzechWord($word);
             }
         }
 
@@ -273,7 +287,7 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
      * Apply aggressive Czech stemming to improve word matching
      * Strips common Czech suffixes while keeping minimum 4 chars
      */
-    private function stemCzechWord(string $word): string
+    private static function stemCzechWord(string $word): string
     {
         // Aggressive Czech noun/adjective suffixes - ordered by length (longest first)
         $suffixes = [
@@ -304,7 +318,7 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
      *
      * @param array<float> $queryVector
      * @param int $limit
-     * @return array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, distance: float}>
+     * @return array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null, distance: float}>
      */
     public function findSimilarChunksWebpageOnly(array $queryVector, int $limit = 5): array
     {
@@ -318,6 +332,7 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
                 d.source_url,
                 d.title,
                 d.type as document_type,
+                d.metadata,
                 c.metadata as chunk_metadata,
                 (e.vector <=> :query_vector::vector) as distance,
                 0::float as keyword_rank,
@@ -336,7 +351,7 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
             'limit' => $limit,
         ]);
 
-        /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, distance: float}> */
+        /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null, distance: float}> */
         return $result->fetchAllAssociative();
     }
 

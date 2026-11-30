@@ -116,7 +116,7 @@ readonly final class VectorSearchService
         $preprocessedQuery = $this->preprocessQueryForEmbedding($normalizedQuery);
 
         // Expand query for better search
-        $expandedQuery = $this->expandQuery($preprocessedQuery);
+        $expandedQuery = self::expandQuery($preprocessedQuery);
 
         // Generate embedding for the expanded query
         $embeddingData = $this->embeddingService->generateEmbedding($expandedQuery);
@@ -144,7 +144,7 @@ readonly final class VectorSearchService
         $preprocessedQuery = $this->preprocessQueryForEmbedding($normalizedQuery);
 
         // Expand query for better search
-        $expandedQuery = $this->expandQuery($preprocessedQuery);
+        $expandedQuery = self::expandQuery($preprocessedQuery);
 
         // Generate embedding for the expanded query
         $embeddingData = $this->embeddingService->generateEmbedding($expandedQuery);
@@ -156,25 +156,27 @@ readonly final class VectorSearchService
             $limit
         );
 
-        // Separate results by relevance threshold
-        $relevant = [];
-        $belowThreshold = [];
+        /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, distance: float, keyword_rank: float, combined_score: float}> */
+        return self::applyThresholdAndLimit($results, $distanceThreshold, $minResults, $limit);
+    }
 
-        foreach ($results as $result) {
-            if ((float) $result['distance'] <= $distanceThreshold) {
-                $relevant[] = $result;
-            } else {
-                $belowThreshold[] = $result;
-            }
-        }
+    /**
+     * Retrieval for a chat message: the single entry point for the chat controller and ai:eval.
+     *
+     * Follow-ups ("a kdy?") are first rewritten into a standalone question from the prior
+     * conversation; that question then feeds both search pipelines.
+     *
+     * @param array<array{role: string, content: string}> $history prior messages, WITHOUT the current one
+     * @return array{search_query: string, results: array<array<string, mixed>>}
+     */
+    public function searchForChat(string $message, array $history, int $limit = 20): array
+    {
+        $searchQuery = $this->queryNormalizer->rewriteWithHistory($message, $history);
 
-        // Ensure minimum results: if we have fewer relevant results, include top below-threshold ones
-        if (count($relevant) < $minResults && count($belowThreshold) > 0) {
-            $needed = $minResults - count($relevant);
-            $relevant = array_merge($relevant, array_slice($belowThreshold, 0, $needed));
-        }
-
-        return $relevant;
+        return [
+            'search_query' => $searchQuery,
+            'results' => $this->dualQueryHybridSearch($searchQuery, $limit),
+        ];
     }
 
     /**
@@ -185,25 +187,28 @@ readonly final class VectorSearchService
      * of normalization (Czech grammar handling, synonyms) while maintaining precision
      * of the original query.
      *
-     * @param float $distanceThreshold Maximum cosine distance (0-2, lower = more similar)
+     * Results are ordered by the fused score. The distance threshold only drops vector-only
+     * hits; chunks matching a keyword always stay eligible.
+     *
+     * @param float $distanceThreshold Maximum cosine distance (0-2, lower = more similar) for hits without a keyword match
      * @param int $minResults Minimum number of results to return even if above threshold
      * @return array<array<string, mixed>>
      */
     public function dualQueryHybridSearch(
         string $query,
-        int $limit = 15,
+        int $limit = 20,
         float $distanceThreshold = 0.65,
         int $minResults = 5
     ): array {
         // 1. Search with ORIGINAL query (preprocessed but NOT LLM-normalized)
         $preprocessedOriginal = $this->preprocessQueryForEmbedding($query);
-        $expandedOriginal = $this->expandQuery($preprocessedOriginal);
+        $expandedOriginal = self::expandQuery($preprocessedOriginal);
         $embeddingOriginal = $this->embeddingService->generateEmbedding($expandedOriginal);
 
         // 2. Search with NORMALIZED query (LLM-normalized)
         $normalizedQuery = $this->queryNormalizer->normalizeQuery($query);
         $preprocessedNormalized = $this->preprocessQueryForEmbedding($normalizedQuery);
-        $expandedNormalized = $this->expandQuery($preprocessedNormalized);
+        $expandedNormalized = self::expandQuery($preprocessedNormalized);
         $embeddingNormalized = $this->embeddingService->generateEmbedding($expandedNormalized);
 
         // 3. Get results from both pipelines (get more to ensure overlap)
@@ -247,7 +252,7 @@ readonly final class VectorSearchService
         }
 
         // 6. Apply threshold and limit
-        return $this->applyThresholdAndLimit($merged, $distanceThreshold, $minResults, $limit);
+        return self::applyThresholdAndLimit($merged, $distanceThreshold, $minResults, $limit);
     }
 
     /**
@@ -281,20 +286,23 @@ readonly final class VectorSearchService
             $chunkId = $result['chunk_id'];
             $scores[$chunkId] = ($scores[$chunkId] ?? 0) + (1 / ($k + $rank + 1));
 
-            // Keep the result with better distance
-            /** @var float $newDistance */
-            $newDistance = $result['distance'];
-            /** @var float $existingDistance */
-            $existingDistance = $dataByChunk[$chunkId]['distance'] ?? 999;
-            if (!isset($dataByChunk[$chunkId]) || $newDistance < $existingDistance) {
+            if (!isset($dataByChunk[$chunkId])) {
                 $dataByChunk[$chunkId] = $result;
+                continue;
             }
+
+            // Seen in both pipelines: keep the better distance AND the better keyword match,
+            // so a keyword hit from one pipeline is not lost
+            $existing = $dataByChunk[$chunkId];
+            $existing['distance'] = min(self::number($existing, 'distance', 999.0), self::number($result, 'distance', 999.0));
+            $existing['keyword_rank'] = max(self::number($existing, 'keyword_rank', 0.0), self::number($result, 'keyword_rank', 0.0));
+            $dataByChunk[$chunkId] = $existing;
         }
 
-        // Apply webpage boost AFTER RRF (1.5x = 50% boost)
+        // Small webpage boost (the only one): official web pages over PDF attachments
         foreach ($scores as $chunkId => $score) {
             if (($dataByChunk[$chunkId]['document_type'] ?? '') === 'webpage') {
-                $scores[$chunkId] = $score * 1.5;
+                $scores[$chunkId] = $score * 1.1;
             }
         }
 
@@ -344,37 +352,53 @@ readonly final class VectorSearchService
     }
 
     /**
-     * Apply distance threshold and limit to results
+     * Apply distance threshold and limit to results, keeping their (fused) order.
      *
-     * @param array<array<string, mixed>> $results
+     * The threshold only drops vector-only hits: a chunk with a keyword match always stays
+     * eligible. If fewer than $minResults survive, the best-ranked dropped hits fill the gap.
+     *
+     * @param array<array<string, mixed>> $results ordered by fused score
      * @return array<array<string, mixed>>
      */
-    private function applyThresholdAndLimit(
+    public static function applyThresholdAndLimit(
         array $results,
         float $distanceThreshold,
         int $minResults,
         int $limit
     ): array {
-        $relevant = [];
-        $belowThreshold = [];
+        $results = array_values($results);
+        $keep = [];
 
-        foreach ($results as $result) {
-            /** @var float $distance */
-            $distance = $result['distance'];
-            if ($distance <= $distanceThreshold) {
-                $relevant[] = $result;
-            } else {
-                $belowThreshold[] = $result;
+        foreach ($results as $index => $result) {
+            $hasKeywordMatch = self::number($result, 'keyword_rank', 0.0) > 0;
+            if ($hasKeywordMatch || self::number($result, 'distance', 999.0) <= $distanceThreshold) {
+                $keep[$index] = true;
             }
         }
 
-        // Ensure minimum results
-        if (count($relevant) < $minResults && count($belowThreshold) > 0) {
-            $needed = $minResults - count($relevant);
-            $relevant = array_merge($relevant, array_slice($belowThreshold, 0, $needed));
+        // Ensure minimum results: top-ranked dropped hits, in their original position
+        foreach ($results as $index => $result) {
+            if (count($keep) >= $minResults) {
+                break;
+            }
+            $keep[$index] = true;
         }
 
-        return array_slice($relevant, 0, $limit);
+        $kept = array_values(array_filter($results, static fn (int $index): bool => isset($keep[$index]), ARRAY_FILTER_USE_KEY));
+
+        return array_slice($kept, 0, $limit);
+    }
+
+    /**
+     * Numeric field of a result row (Postgres may return numbers as strings).
+     *
+     * @param array<string, mixed> $row
+     */
+    private static function number(array $row, string $key, float $default): float
+    {
+        $value = $row[$key] ?? null;
+
+        return is_numeric($value) ? (float) $value : $default;
     }
 
     /**
@@ -407,7 +431,7 @@ readonly final class VectorSearchService
      * Apply aggressive Czech stemming to improve word matching
      * Strips common Czech suffixes while keeping minimum 4 chars
      */
-    private function stemCzechWord(string $word): string
+    private static function stemCzechWord(string $word): string
     {
         // Aggressive Czech noun/adjective suffixes - ordered by length (longest first)
         $suffixes = [
@@ -438,9 +462,9 @@ readonly final class VectorSearchService
      *
      * Short queries like "sport" get expanded to include related terms,
      * improving both vector similarity matching and keyword search.
-     * Now also checks stemmed words against expansion keys.
+     * Keys match whole words (or their stems) only: "rozpočet" must not trigger "počet".
      */
-    private function expandQuery(string $query): string
+    public static function expandQuery(string $query): string
     {
         $normalizedQuery = mb_strtolower(trim($query));
 
@@ -450,7 +474,7 @@ readonly final class VectorSearchService
         }
 
         // Check each word (and its stem) for expansion matches
-        $words = preg_split('/\s+/', $normalizedQuery, -1, PREG_SPLIT_NO_EMPTY);
+        $words = preg_split('/[^\p{L}\p{N}²]+/u', $normalizedQuery, -1, PREG_SPLIT_NO_EMPTY);
         if ($words !== false) {
             foreach ($words as $word) {
                 // Check exact word match
@@ -458,16 +482,9 @@ readonly final class VectorSearchService
                     return $query . ' ' . self::QUERY_EXPANSIONS[$word] . ' Těrlicko';
                 }
                 // Check stemmed word match
-                $stemmed = $this->stemCzechWord($word);
+                $stemmed = self::stemCzechWord($word);
                 if ($stemmed !== $word && isset(self::QUERY_EXPANSIONS[$stemmed])) {
                     return $query . ' ' . self::QUERY_EXPANSIONS[$stemmed] . ' Těrlicko';
-                }
-            }
-
-            // Check for partial matches (query contains expansion key)
-            foreach (self::QUERY_EXPANSIONS as $key => $expansion) {
-                if (str_contains($normalizedQuery, $key)) {
-                    return $query . ' ' . $expansion . ' Těrlicko';
                 }
             }
         }

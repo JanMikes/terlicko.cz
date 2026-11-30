@@ -55,6 +55,12 @@ function bootstrapDatabase(string $cacheFilePath): void
         'sql' => 'CREATE EXTENSION IF NOT EXISTS vector',
     ]));
 
+    // unaccent is used by the AI keyword (full-text) search
+    $application->run(new ArrayInput([
+        'command' => 'dbal:run-sql',
+        'sql' => 'CREATE EXTENSION IF NOT EXISTS unaccent',
+    ]));
+
     // Faster than running migrations
     $application->run(new ArrayInput([
         'command' => 'doctrine:schema:create',
