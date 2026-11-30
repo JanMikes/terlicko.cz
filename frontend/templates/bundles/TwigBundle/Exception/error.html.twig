@@ -1,26 +1,18 @@
-{% extends 'base.html.twig' %}
+{# Generic error page: 500 and every status without its own errorXXX template #}
+{% extends 'error/_layout.html.twig' %}
 
-{% block title %}Chyba{% endblock %}
+{% set is_server_error = status_code|default(500) >= 500 %}
 
-{% block full_content %}
-    <div class="account-pages pt-2 pt-sm-5 pb-4 pb-sm-5 position-relative">
-        <div class="container">
-            <div class="row justify-content-center">
-                <div class="col-xxl-4 col-lg-5">
-                    <div class="card">
+{% block title %}{{ is_server_error ? 'Něco se pokazilo' : 'Stránku nelze zobrazit' }}{% endblock %}
 
-                        <div class="card-body p-4">
+{% block error_heading %}{{ is_server_error ? 'Něco se pokazilo' : 'Stránku nelze zobrazit' }}{% endblock %}
 
-                            <div class="text-center">
-                                <h4 class="text-uppercase text-danger mt-3">Něco se pokazilo ... :-(</h4>
-
-                                <a class="btn btn-info mt-3" href="{{ path('homepage') }}"><i class="mdi mdi-reply" aria-hidden="true"></i> Zpět na úvod</a>
-                            </div>
-
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
+{% block error_text %}
+    {% if is_server_error %}
+        <p class="lead">Omlouváme se, při načítání stránky došlo k&nbsp;chybě na naší straně.</p>
+        <p>O chybě už víme a pracujeme na nápravě. Zkuste to prosím za chvíli znovu, nebo pokračujte některým z&nbsp;odkazů níže.</p>
+    {% else %}
+        <p class="lead">Omlouváme se, tuto stránku nelze zobrazit.</p>
+        <p>Zkuste pokračovat některým z&nbsp;odkazů níže, podívat se do mapy stránek, nebo se zeptejte naší asistentky Terky.</p>
+    {% endif %}
 {% endblock %}

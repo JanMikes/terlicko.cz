@@ -1461,3 +1461,130 @@ a:hover .upcoming-event-item {
     border-radius: 4px;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
 }
+
+/* Error pages (404, 500, ...) */
+.error-page-code {
+    font-size: clamp(5rem, 18vw, 9rem);
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: -0.04em;
+    color: var(--bs-primary-text-emphasis);
+    margin-bottom: 0.5rem;
+}
+
+.error-page-code::after {
+    content: "";
+    display: block;
+    width: 60px;
+    height: 6px;
+    margin-top: 1rem;
+    background: var(--bs-secondary);
+}
+
+.error-page-lead p:last-child {
+    margin-bottom: 0;
+}
+
+.btn.error-page-btn {
+    background: var(--bs-primary);
+    border: 2px solid var(--bs-primary);
+    border-radius: 10px 0;
+    color: #fff;
+    font-size: 18px;
+    font-weight: bold;
+    padding: 9px 18px;
+}
+
+.btn.error-page-btn:hover,
+.btn.error-page-btn:focus-visible {
+    background: #1E2648;
+    border-color: #1E2648;
+    color: #fff;
+}
+
+.btn.error-page-btn-outline {
+    background: #fff;
+    color: var(--bs-primary);
+}
+
+.btn.error-page-btn-outline:hover,
+.btn.error-page-btn-outline:focus-visible {
+    background: var(--bs-primary);
+    border-color: var(--bs-primary);
+    color: #fff;
+}
+
+.btn.error-page-btn-small {
+    font-size: 16px;
+    padding: 6px 14px;
+}
+
+.error-page-terka {
+    display: flex;
+    gap: 1.25rem;
+    align-items: flex-start;
+    padding: 1.5rem;
+    border-radius: 16px;
+    background: #EEF3FA;
+    border-left: 6px solid var(--bs-secondary);
+    color: var(--bs-primary);
+}
+
+.error-page-terka-face {
+    flex-shrink: 0;
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    border: 3px solid #fff;
+    background: var(--bs-primary-text-emphasis);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    object-fit: cover;
+}
+
+.error-page-link {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    border: 2px solid var(--bs-primary);
+    border-radius: 4px;
+    padding: 16px 18px;
+    color: var(--bs-primary);
+    text-decoration: none;
+    transition: background-color 0.3s, color 0.3s;
+}
+
+.error-page-link:hover,
+.error-page-link:focus-visible {
+    background: var(--bs-primary);
+    color: #fff;
+}
+
+.error-page-link-title {
+    font-size: 1.15rem;
+    font-weight: bold;
+}
+
+.error-page-link .divider {
+    display: block;
+    width: 30px;
+    height: 4px;
+    margin: 8px 0 10px;
+    background: var(--bs-secondary);
+}
+
+@media (max-width: 575px) {
+    .error-page-terka {
+        flex-direction: column;
+        padding: 1.25rem;
+    }
+
+    .error-page .btn.error-page-btn {
+        flex: 1 1 100%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .error-page-link {
+        transition: none;
+    }
+}

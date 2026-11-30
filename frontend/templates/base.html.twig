@@ -13,6 +13,7 @@
 
         <meta name="description" content="{% apply trim %}{% block meta_description %}{% endblock %}{% endapply %}">
         <meta name="keywords" content="{% apply trim %}{% block meta_keywords %}{% endblock %}{% endapply %}">
+        {% block meta_robots %}{% endblock %}
 
         <link type="text/plain" rel="author" href="{{ asset('humans.txt') }}">
 

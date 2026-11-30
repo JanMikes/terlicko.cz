@@ -1,0 +1,65 @@
+{#
+    Shared layout of the error pages (templates/bundles/TwigBundle/Exception/*).
+    It fills the `content` block, so the page keeps the normal site header with the main menu and the footer.
+    The links below are hard-coded routes, not Strapi data: the error page must work even when Strapi is down.
+#}
+{% extends 'base.html.twig' %}
+
+{% block meta_robots %}<meta name="robots" content="noindex">{% endblock %}
+
+{% block content %}
+    <div class="container py-4 py-md-5 error-page">
+        <div class="row g-4 g-lg-5 align-items-center">
+            <div class="col-lg-7">
+                <p class="error-page-code" aria-hidden="true">{% block error_code %}{{ status_code|default(500) }}{% endblock %}</p>
+
+                <h1 class="fw-bolder mb-3">{% block error_heading %}{% endblock %}</h1>
+
+                <div class="error-page-lead">
+                    {% block error_text %}{% endblock %}
+                </div>
+
+                <div class="d-flex flex-wrap gap-3 mt-4">
+                    <a class="btn error-page-btn" href="{{ path('homepage') }}">Zpět na úvod</a>
+                    <a class="btn error-page-btn error-page-btn-outline" href="{{ path('sitemap') }}">Mapa stránek</a>
+                </div>
+            </div>
+
+            <div class="col-lg-5">
+                <aside class="error-page-terka" aria-labelledby="error-page-terka-heading">
+                    <img src="{{ asset('images/ai-assistant-1.png') }}" alt="" class="error-page-terka-face" width="72" height="72">
+                    <div>
+                        <h2 id="error-page-terka-heading" class="h5 fw-bold mb-2">Nevíte si rady? Zeptejte se Terky</h2>
+                        <p class="mb-3">Naše virtuální asistentka Terka vám ráda pomůže najít, co hledáte &ndash; třeba úřední hodiny, kontakty, termíny akcí nebo dokumenty z&nbsp;úřední desky.</p>
+                        <button type="button" class="btn error-page-btn error-page-btn-small" data-bs-toggle="modal" data-bs-target="#aiChatModal">
+                            Zeptat se Terky
+                        </button>
+                    </div>
+                </aside>
+            </div>
+        </div>
+
+        <nav class="mt-5" aria-labelledby="error-page-links-heading">
+            <h2 id="error-page-links-heading" class="h4 fw-bold mb-3">Možná hledáte</h2>
+
+            <ul class="error-page-links list-unstyled row g-3 mb-0">
+                {% for link in [
+                    {route: 'homepage', title: 'Úvod', text: 'Hlavní stránka obce Těrlicko'},
+                    {route: 'aktuality', title: 'Aktuality', text: 'Novinky a oznámení z obce'},
+                    {route: 'uredni_deska', title: 'Úřední deska', text: 'Vyhlášky, oznámení a dokumenty'},
+                    {route: 'kalendar_akci', title: 'Kalendář akcí', text: 'Kulturní, sportovní a společenské akce'},
+                    {url: '/kontakty', title: 'Kontakty', text: 'Obecní úřad, úřední hodiny a telefony'},
+                    {route: 'sitemap', title: 'Mapa stránek', text: 'Přehled všech stránek webu'},
+                ] %}
+                    <li class="col-sm-6 col-lg-4">
+                        <a class="error-page-link" href="{{ link.route is defined ? path(link.route) : link.url }}">
+                            <span class="error-page-link-title">{{ link.title }}</span>
+                            <span class="divider" aria-hidden="true"></span>
+                            <span class="error-page-link-text">{{ link.text }}</span>
+                        </a>
+                    </li>
+                {% endfor %}
+            </ul>
+        </nav>
+    </div>
+{% endblock %}
