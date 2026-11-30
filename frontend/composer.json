@@ -161,7 +161,7 @@
             "symfony/runtime": true
         },
         "platform": {
-            "php": "8.3.37"
+            "php": "8.4.28"
         }
     }
 }
