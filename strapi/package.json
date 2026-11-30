@@ -7,19 +7,17 @@
     "develop": "strapi develop",
     "start": "strapi start",
     "build": "strapi build",
-    "strapi": "strapi",
-    "postinstall": "patch-package"
+    "strapi": "strapi"
   },
   "dependencies": {
-    "@strapi/plugin-color-picker": "^5.52",
-    "@strapi/plugin-users-permissions": "^5.52",
-    "@strapi/strapi": "^5.52",
+    "@strapi/plugin-color-picker": "5.64.0",
+    "@strapi/plugin-users-permissions": "5.64.0",
+    "@strapi/strapi": "5.64.0",
     "pg": "^8.6.0",
     "react": "^18.0.0",
     "react-dom": "^18.0.0",
-    "react-router-dom": "^6.0.0",
-    "patch-package": "^8.0.1",
-    "strapi-v5-plugin-populate-deep": "^4.3.2",
+    "react-router-dom": "^6.30.3",
+    "strapi-v5-plugin-populate-deep": "4.3.3",
     "styled-components": "^6.0.0"
   },
   "author": {
