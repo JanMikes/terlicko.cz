@@ -19,9 +19,6 @@ readonly final class VectorSearchService
         'faq' => 1.15,
     ];
 
-    /** Official content (web pages, curated FAQ answers) guaranteed a place in the top results */
-    private const array OFFICIAL_TYPES = ['webpage', 'faq'];
-
     /**
      * Czech question words to strip from queries before embedding generation
      * These words don't add semantic meaning and dilute the embedding quality
@@ -241,10 +238,10 @@ readonly final class VectorSearchService
         // 4. Merge with RRF
         $merged = self::mergeWithRRF($resultsOriginal, $resultsNormalized);
 
-        // 5. Check for webpage (or FAQ answer) presence and apply fallback if needed
+        // 5. Check for webpage presence and apply fallback if needed
         $hasWebpage = false;
         foreach (array_slice($merged, 0, 5) as $result) {
-            if (in_array($result['document_type'] ?? '', self::OFFICIAL_TYPES, true)) {
+            if (($result['document_type'] ?? '') === 'webpage') {
                 $hasWebpage = true;
                 break;
             }

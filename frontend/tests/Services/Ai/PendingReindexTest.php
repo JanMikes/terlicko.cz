@@ -15,6 +15,7 @@ use Terlicko\Web\Entity\AiDocument;
 use Terlicko\Web\Repository\AiDocumentRepository;
 use Terlicko\Web\Services\Ai\AiReindexQueue;
 use Terlicko\Web\Services\Ai\IngestionService;
+use Terlicko\Web\Services\Ai\PendingReindexProcessor;
 use Terlicko\Web\Services\Strapi\StrapiApiClient;
 use Terlicko\Web\Value\Ai\AiContentItem;
 use Terlicko\Web\Value\Ai\AiDocumentMetadata;
@@ -96,10 +97,9 @@ final class PendingReindexTest extends KernelTestCase
     public function testPublishedFaqIsIndexedAndUnpublishedOneRemoved(): void
     {
         $this->faqEntries = [$this->faq()];
+        $this->queue()->schedule('faq', 'doc1', 'entry.create');
         $this->queue()->schedule('faq', 'doc1', 'entry.publish');
-        $this->queue()->schedule('faq', 'doc1', 'entry.publish'); // duplicate webhook delivery
 
-        self::assertCount(1, $this->queue()->pending());
         self::assertSame(0, $this->runCommand());
 
         $document = $this->repository()->findBySourceUrl(self::FAQ_URL);
@@ -114,6 +114,26 @@ final class PendingReindexTest extends KernelTestCase
 
         self::assertNull($this->repository()->findBySourceUrl(self::FAQ_URL));
         self::assertSame([], $this->queue()->pending());
+    }
+
+    public function testChangeQueuedDuringARunIsKept(): void
+    {
+        $this->queue()->schedule('faq', 'doc1', 'entry.publish');
+        $lastId = $this->queue()->pending()[0]['id'] ?? 0;
+
+        // The editor saves again while the run is processing
+        $this->queue()->schedule('faq', 'doc1', 'entry.publish');
+        $this->queue()->complete($lastId);
+
+        self::assertCount(1, $this->queue()->pending());
+    }
+
+    public function testOnlyPdfsAndImagesAreTreatedAsIndexableAttachments(): void
+    {
+        self::assertTrue(PendingReindexProcessor::isIndexableFile('https://terlicko.cz/uploads/vyhlaska_1.PDF'));
+        self::assertTrue(PendingReindexProcessor::isIndexableFile('https://terlicko.cz/uploads/plakat.jpeg'));
+        self::assertFalse(PendingReindexProcessor::isIndexableFile('https://terlicko.cz/uploads/zadost.docx'));
+        self::assertFalse(PendingReindexProcessor::isIndexableFile('https://terlicko.cz/uploads/video.mp4'));
     }
 
     public function testOnlyTheChangedTypeIsPruned(): void

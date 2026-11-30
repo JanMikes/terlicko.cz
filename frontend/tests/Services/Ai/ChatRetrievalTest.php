@@ -89,4 +89,40 @@ final class ChatRetrievalTest extends KernelTestCase
         self::assertSame('{"type":"aktualita"}', $byId[$dump]['metadata']);
         self::assertLessThanOrEqual(20, count($search['results']));
     }
+
+    public function testCuratedFaqAnswerOutranksASlightlyBetterPdfMatch(): void
+    {
+        self::bootKernel();
+        $container = static::getContainer();
+        /** @var Connection $connection */
+        $connection = $container->get(Connection::class);
+        /** @var AiEmbeddingRepository $repository */
+        $repository = $container->get(AiEmbeddingRepository::class);
+
+        // The PDF matches better (closer vector, one more keyword), the FAQ answer is a close second
+        $pdf = $this->insertChunk($connection, 'Místní poplatek ze psa je 300 Kč na rok.', 0, '{"type":"pdf"}', 'pdf');
+        $faq = $this->insertChunk($connection, "Otázka: Kolik stojí poplatek za psa?\n\nOdpověď:\nZa prvního psa 300 Kč.", 1, '{"type":"faq"}', 'faq');
+
+        $client = new MockHttpClient(static function (string $method, string $url): MockResponse {
+            if (str_ends_with($url, '/embeddings')) {
+                return new MockResponse(json_encode([
+                    'data' => [['embedding' => self::axisVector(0)]],
+                    'model' => 'test-embedding',
+                    'usage' => ['total_tokens' => 1],
+                ], JSON_THROW_ON_ERROR));
+            }
+
+            return new MockResponse(json_encode(['choices' => [['message' => ['content' => 'poplatek psa rok']]]], JSON_THROW_ON_ERROR));
+        });
+
+        $service = new VectorSearchService(
+            $repository,
+            new EmbeddingService($client, 'test-embedding'),
+            new QueryNormalizerService($client, new ArrayAdapter(), new ModelProfile('utility-model')),
+        );
+
+        $results = $service->searchForChat('poplatek psa rok', [], 20)['results'];
+
+        self::assertSame([$faq, $pdf], array_slice(array_column($results, 'chunk_id'), 0, 2));
+    }
 }

@@ -88,6 +88,10 @@ readonly final class PendingReindexProcessor
                 $changed = in_array($result['status'], ['created', 'updated'], true);
 
                 foreach ($item->attachments as $attachment) {
+                    // Only what the index can hold (docx, video... would be re-checked on every change)
+                    if (!self::isIndexableFile($attachment->url)) {
+                        continue;
+                    }
                     if ($changed || !$this->ingestionService->isIndexed($attachment->url)) {
                         $filesToCheck[$attachment->url] = true;
                     }
@@ -110,6 +114,14 @@ readonly final class PendingReindexProcessor
         }
 
         return ['stats' => $stats, 'messages' => $messages, 'failed' => $stats['failed'] > 0];
+    }
+
+    /**
+     * PDFs and images, the file types FileExtractor lists for the index.
+     */
+    public static function isIndexableFile(string $url): bool
+    {
+        return preg_match('/\.(pdf|jpe?g|png|gif|webp)$/i', (string) parse_url($url, PHP_URL_PATH)) === 1;
     }
 
     /**

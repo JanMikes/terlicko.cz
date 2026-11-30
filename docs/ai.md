@@ -84,7 +84,7 @@ It uses a **Retrieval-Augmented Generation (RAG)** architecture built around the
   chunk text `Otázka: … / Odpověď: … / Klíčová slova: …`.
 - Citation URL: `Zdroj_url` (absolute, or a path on terlicko.cz) else the homepage, plus `#terka-faq-<documentId>`.
   The fragment keeps the FAQ document apart from the cited page's own document; browsers ignore it, so the link never 404s.
-- Ranking: RRF score ×1.15 (web pages ×1.1), counted as official content in the "web page in top 5" fallback.
+- Ranking: RRF score ×1.15 (web pages ×1.1); the "web page in top 5" fallback is unchanged (web pages only).
   Context label "ověřená odpověď úřadu"; the system prompt treats it as the most reliable source unless a newer one contradicts it.
 - If Strapi refuses `/api/terka-faqs` (403/404: not deployed yet, token without permission) the ingest goes on and keeps
   the indexed answers. Strapi's bootstrap grants find/findOne to every custom API token that can read aktuality.

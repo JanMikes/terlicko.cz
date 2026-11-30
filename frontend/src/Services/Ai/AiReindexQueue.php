@@ -84,18 +84,15 @@ readonly final class AiReindexQueue
     }
 
     /**
-     * Record a change; an identical request still waiting is not duplicated.
+     * Record a change. Always a new row: a run that already read an identical row deletes it
+     * when done, and a change made during that run must not be lost with it. Duplicates are
+     * cheap - the processor collapses requests by content type and media URL.
      */
     public function schedule(string $source, null|string $reference, string $event): void
     {
         $this->connection->executeStatement(
             'INSERT INTO ai_reindex_requests (source, reference, event, requested_at, attempts)
-             SELECT CAST(:source AS VARCHAR), CAST(:reference AS VARCHAR), CAST(:event AS VARCHAR), CAST(:requested_at AS TIMESTAMP), 0
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM ai_reindex_requests
-                 WHERE source = CAST(:source AS VARCHAR) AND reference IS NOT DISTINCT FROM CAST(:reference AS VARCHAR)
-                   AND event = CAST(:event AS VARCHAR) AND attempts = 0
-             )',
+             VALUES (:source, :reference, :event, :requested_at, 0)',
             [
                 'source' => $source,
                 'reference' => $reference === null ? null : mb_substr($reference, 0, 1000),
