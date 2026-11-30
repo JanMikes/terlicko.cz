@@ -62,8 +62,10 @@ readonly final class IngestionService
             return $this->result('unchanged', 'Document unchanged');
         }
 
-        $pdfData = $this->pdfParser->extractText($downloadUrl);
-        $text = $this->pdfParser->cleanText($pdfData['text']);
+        $text = $this->pdfParser->cleanText($this->pdfParser->extractTextIsolated($downloadUrl));
+        if (!$this->pdfParser->looksLikeProse($text)) {
+            $text = ''; // drawing/map labels: keep the document (with its title) but no noise chunks
+        }
 
         return $this->storeDocument($existingDocument, $sourceUrl, $title, 'pdf', $metadata, $contentHash, $text);
     }
