@@ -1,0 +1,34 @@
+Dobrý den,
+
+občan se přes chat na webu terlicko.cz zeptal AI asistentky Terky na otázku, na kterou neuměla odpovědět, a požádal o předání dotazu obecnímu úřadu.
+
+Odpovězte prosím přímo na tento e-mail – odpověď půjde na adresu tazatele: {{ citizen_email }}
+
+DOTAZ
+-----
+{{ question }}
+{% if note %}
+
+POZNÁMKA TAZATELE
+-----------------
+{{ note }}
+{% endif %}
+
+ODPOVĚĎ ASISTENTKY TERKY
+------------------------
+{{ answer }}
+{% if context is not empty %}
+
+PŘEDCHOZÍ PRŮBĚH KONVERZACE
+---------------------------
+{% for message in context %}
+{{ message.role == 'user' ? 'Tazatel' : 'Terka' }}: {{ message.content }}
+{% endfor %}
+{% endif %}
+
+Dotaz položen: {{ asked_at|date('j. n. Y H:i') }}
+Předáno úřadu: {{ handed_off_at|date('j. n. Y H:i') }}
+
+--
+Tento e-mail byl odeslán automaticky z chatu na webu obce Těrlicko (terlicko.cz).
+Tazatel výslovně souhlasil s předáním svého dotazu a e-mailové adresy Obecnímu úřadu Těrlicko za účelem odpovědi.

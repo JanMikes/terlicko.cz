@@ -33,7 +33,9 @@ export default class extends Controller {
 
     static values = {
         avatarUrls: Object,
-        defaultAvatarKey: { type: String, default: '1' }
+        defaultAvatarKey: { type: String, default: '1' },
+        handoffEnabled: { type: Boolean, default: false },
+        privacyUrl: { type: String, default: '' }
     };
 
     connect() {
@@ -585,6 +587,11 @@ export default class extends Controller {
                             if (messageElement && data.message_id) {
                                 messageElement.dataset.messageId = data.message_id;
                                 console.log('Message ID stored:', data.message_id);
+
+                                // Terka could not answer: offer to pass the question to the office
+                                if (data.handoff_available) {
+                                    this.renderHandoff(messageElement, data.message_id, 'available');
+                                }
                             }
                         } else if (currentEventType === 'done') {
                             console.log('Stream complete');
@@ -1009,6 +1016,10 @@ export default class extends Controller {
                         ? message.citations
                         : [];
                     this.updateMessage(messageElement, message.content, sourcesToShow, true);
+
+                    if (message.handoff) {
+                        this.renderHandoff(messageElement, message.id, message.handoff);
+                    }
                 }
             }
 
@@ -1275,6 +1286,232 @@ export default class extends Controller {
             errorSpan.className = 'text-danger small';
             errorSpan.textContent = ' Chyba při odesílání';
             form.querySelector('.chat-feedback-actions').appendChild(errorSpan);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Hand-off: pass a question Terka could not answer to the municipal office.
+    // Shown only when the backend flags the answer (no-info answer, never off-topic
+    // or moderation) and the feature is configured. Nothing is sent without the
+    // citizen's e-mail and explicit consent.
+    // ------------------------------------------------------------------
+
+    /**
+     * @param {HTMLElement} messageElement assistant message wrapper
+     * @param {string} messageId
+     * @param {'available'|'sent'} state
+     */
+    renderHandoff(messageElement, messageId, state) {
+        if (!this.handoffEnabledValue || !messageId || messageElement.querySelector('.chat-handoff')) {
+            return;
+        }
+
+        if (state === 'available' && this.getDeclinedHandoffs().includes(messageId)) {
+            return;
+        }
+
+        const card = document.createElement('div');
+        card.className = 'chat-handoff';
+        card.setAttribute('role', 'group');
+        card.setAttribute('aria-label', 'Předání dotazu obecnímu úřadu');
+        card.dataset.messageId = messageId;
+        card.dataset.conversationId = this.conversationId || '';
+        messageElement.appendChild(card);
+
+        if (state === 'sent') {
+            this.showHandoffSent(card, null, false);
+        } else {
+            this.showHandoffOffer(card);
+        }
+
+        this.scrollToBottom();
+    }
+
+    showHandoffOffer(card) {
+        card.className = 'chat-handoff';
+        card.innerHTML = `
+            <p class="chat-handoff-question">Chcete, abychom váš dotaz předali obecnímu úřadu? Odpoví vám e-mailem.</p>
+            <div class="chat-handoff-actions">
+                <button type="button" class="chat-handoff-btn chat-handoff-btn-primary" data-action="click->chat#handoffAccept">Ano, předat</button>
+                <button type="button" class="chat-handoff-btn chat-handoff-btn-secondary" data-action="click->chat#handoffDecline">Ne, děkuji</button>
+            </div>
+        `;
+    }
+
+    handoffAccept(event) {
+        const card = event.currentTarget.closest('.chat-handoff');
+        const uid = `handoff-${card.dataset.messageId}`;
+        const privacyLink = this.privacyUrlValue
+            ? ` <a href="${this.escapeHtml(this.privacyUrlValue)}" target="_blank" rel="noopener">Ochrana soukromí</a>`
+            : '';
+
+        card.innerHTML = `
+            <p class="chat-handoff-question" id="${uid}-title">Předání dotazu obecnímu úřadu</p>
+            <form class="chat-handoff-form" novalidate aria-labelledby="${uid}-title" data-action="submit->chat#handoffSubmit">
+                <label for="${uid}-email">Váš e-mail pro odpověď</label>
+                <input type="email" id="${uid}-email" name="email" autocomplete="email" inputmode="email"
+                       required maxlength="254" placeholder="jmeno@example.cz" aria-describedby="${uid}-error">
+
+                <label for="${uid}-note">Chcete k dotazu něco doplnit? <span class="fw-normal">(nepovinné)</span></label>
+                <textarea id="${uid}-note" name="note" maxlength="1000" rows="2"></textarea>
+
+                <label class="chat-handoff-consent" for="${uid}-consent">
+                    <input type="checkbox" id="${uid}-consent" name="consent" required aria-describedby="${uid}-gdpr">
+                    <span>Souhlasím s předáním dotazu a své e-mailové adresy Obecnímu úřadu Těrlicko.</span>
+                </label>
+                <p class="chat-handoff-gdpr" id="${uid}-gdpr">
+                    Úřadu odešleme váš dotaz, tuto konverzaci s Terkou a váš e-mail, a to pouze proto, aby vám mohl odpovědět.${privacyLink}
+                </p>
+
+                <p class="chat-handoff-error d-none" id="${uid}-error" role="alert"></p>
+
+                <div class="chat-handoff-actions">
+                    <button type="submit" class="chat-handoff-btn chat-handoff-btn-primary">Odeslat dotaz úřadu</button>
+                    <button type="button" class="chat-handoff-btn chat-handoff-btn-secondary" data-action="click->chat#handoffDecline">Zrušit</button>
+                </div>
+            </form>
+        `;
+
+        // Show the form from its top (on mobile it is taller than the chat body)
+        card.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        card.querySelector('input[type="email"]').focus({ preventScroll: true });
+    }
+
+    handoffDecline(event) {
+        const card = event.currentTarget.closest('.chat-handoff');
+        this.rememberDeclinedHandoff(card.dataset.messageId);
+
+        card.className = 'chat-handoff chat-handoff-declined';
+        card.innerHTML = `
+            <p class="chat-handoff-status" role="status" tabindex="-1">
+                Dobře, dotaz nikam nepředáváme. Úřad můžete kdykoli kontaktovat i přímo na tel. 596 423 239.
+            </p>
+        `;
+        card.querySelector('.chat-handoff-status').focus();
+    }
+
+    async handoffSubmit(event) {
+        event.preventDefault();
+
+        const form = event.currentTarget;
+        const card = form.closest('.chat-handoff');
+        const emailInput = form.querySelector('input[name="email"]');
+        const noteInput = form.querySelector('textarea[name="note"]');
+        const consentInput = form.querySelector('input[name="consent"]');
+        const submitBtn = form.querySelector('button[type="submit"]');
+        const email = emailInput.value.trim();
+
+        this.hideHandoffError(form);
+
+        // checkValidity() alone accepts "jan@example" (no domain suffix)
+        if (email === '' || !emailInput.checkValidity() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+            this.showHandoffError(form, 'Zadejte prosím platnou e-mailovou adresu.', emailInput);
+            return;
+        }
+
+        if (!consentInput.checked) {
+            this.showHandoffError(form, 'Pro předání dotazu prosím potvrďte souhlas.', consentInput);
+            return;
+        }
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Odesílám…';
+
+        try {
+            const response = await fetch(`/chat/${card.dataset.conversationId}/handoff`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                credentials: 'include',
+                body: JSON.stringify({
+                    message_id: card.dataset.messageId,
+                    email,
+                    note: noteInput.value.trim(),
+                    consent: true,
+                }),
+            });
+
+            if (response.ok) {
+                this.showHandoffSent(card, email, true);
+                return;
+            }
+
+            let message = 'Dotaz se nepodařilo odeslat. Zkuste to prosím později.';
+            try {
+                const data = await response.json();
+                if (data && typeof data.message === 'string') {
+                    message = data.message;
+                }
+            } catch (e) {
+                // Non-JSON error page, keep the generic message
+            }
+
+            const field = response.status === 422 && message.includes('e-mail') ? emailInput : null;
+            this.showHandoffError(form, message, field);
+        } catch (error) {
+            console.error('Error handing off question:', error);
+            this.showHandoffError(form, 'Dotaz se nepodařilo odeslat. Zkontrolujte připojení a zkuste to znovu.');
+        }
+
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Odeslat dotaz úřadu';
+    }
+
+    showHandoffSent(card, email, focus) {
+        card.className = 'chat-handoff chat-handoff-sent';
+        const detail = email
+            ? `Odpověď vám přijde na <strong>${this.escapeHtml(email)}</strong>.`
+            : 'Odpověď vám přijde e-mailem.';
+
+        card.innerHTML = `
+            <p class="chat-handoff-status" role="status" tabindex="-1">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M16 8A8 8 0 1 1 0 8a8 8 0 0 1 16 0m-3.97-3.03a.75.75 0 0 0-1.08.022L7.477 9.417 5.384 7.323a.75.75 0 0 0-1.06 1.06L6.97 11.03a.75.75 0 0 0 1.079-.02l3.992-4.99a.75.75 0 0 0-.01-1.05z"/>
+                </svg>
+                <span>Dotaz jsme předali obecnímu úřadu. ${detail}</span>
+            </p>
+        `;
+
+        if (focus) {
+            card.querySelector('.chat-handoff-status').focus();
+        }
+    }
+
+    showHandoffError(form, message, field = null) {
+        const error = form.querySelector('.chat-handoff-error');
+        error.textContent = message;
+        error.classList.remove('d-none');
+
+        if (field) {
+            field.setAttribute('aria-invalid', 'true');
+            field.focus();
+        }
+    }
+
+    hideHandoffError(form) {
+        const error = form.querySelector('.chat-handoff-error');
+        error.textContent = '';
+        error.classList.add('d-none');
+        form.querySelectorAll('[aria-invalid]').forEach(el => el.removeAttribute('aria-invalid'));
+    }
+
+    getDeclinedHandoffs() {
+        try {
+            const stored = JSON.parse(localStorage.getItem('terka_handoff_declined') || '[]');
+            return Array.isArray(stored) ? stored : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    rememberDeclinedHandoff(messageId) {
+        try {
+            const declined = this.getDeclinedHandoffs().filter(id => id !== messageId);
+            declined.push(messageId);
+            localStorage.setItem('terka_handoff_declined', JSON.stringify(declined.slice(-50)));
+        } catch (e) {
+            // Storage unavailable (private mode): the offer may show again after reload
         }
     }
 }

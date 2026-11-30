@@ -651,6 +651,127 @@
         align-items: center;
         gap: 8px;
     }
+
+    /* Hand-off of an unanswered question to the municipal office */
+    .chat-handoff {
+        flex-basis: 100%;
+        margin: 10px 0 0 60px; /* Align with bubble (avatar width + gap) */
+        max-width: calc(80% - 60px);
+        padding: 14px 16px;
+        background: #fff;
+        border: 1px solid #c7d6ee;
+        border-left: 4px solid #354169;
+        border-radius: 12px;
+        font-size: 14px;
+        color: #1e293b;
+    }
+    .chat-handoff-question {
+        margin: 0 0 10px;
+        font-weight: 500;
+    }
+    .chat-handoff-question:focus,
+    .chat-handoff-status:focus {
+        outline: none;
+    }
+    .chat-handoff-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .chat-handoff-btn {
+        border-radius: 8px;
+        font-size: 14px;
+        padding: 8px 14px;
+        cursor: pointer;
+        line-height: 1.2;
+        min-height: 40px;
+    }
+    .chat-handoff-btn-primary {
+        background: #3b5998;
+        border: 1px solid #3b5998;
+        color: #fff;
+    }
+    .chat-handoff-btn-primary:hover { background: #2d4373; border-color: #2d4373; }
+    .chat-handoff-btn-primary:disabled { background: #9ca3af; border-color: #9ca3af; cursor: not-allowed; }
+    .chat-handoff-btn-secondary {
+        background: none;
+        border: 1px solid #cbd5e1;
+        color: #475569;
+    }
+    .chat-handoff-btn-secondary:hover { background: #f1f5f9; }
+    .chat-handoff-btn:focus-visible,
+    .chat-handoff input:focus-visible,
+    .chat-handoff textarea:focus-visible {
+        outline: 2px solid #3b5998;
+        outline-offset: 2px;
+    }
+    .chat-handoff-form label {
+        display: block;
+        font-size: 13px;
+        font-weight: 500;
+        color: #475569;
+        margin-bottom: 4px;
+    }
+    .chat-handoff-form input[type="email"],
+    .chat-handoff-form textarea {
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        font-size: 16px; /* >= 16px: no input zoom on iOS */
+        margin-bottom: 10px;
+        background: #fff;
+        color: #1e293b;
+    }
+    .chat-handoff-form textarea {
+        min-height: 56px;
+        resize: vertical;
+    }
+    .chat-handoff-form input[aria-invalid="true"] {
+        border-color: #dc2626;
+    }
+    .chat-handoff-form .chat-handoff-consent {
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        font-weight: 400;
+        color: #1e293b;
+        margin-bottom: 6px;
+        cursor: pointer;
+    }
+    .chat-handoff-consent input {
+        margin-top: 2px;
+        width: 18px;
+        height: 18px;
+        flex-shrink: 0;
+    }
+    .chat-handoff-gdpr {
+        font-size: 12px;
+        color: #64748b;
+        margin: 0 0 12px 26px;
+    }
+    .chat-handoff-gdpr a { color: #3b5998; }
+    .chat-handoff-error {
+        color: #b91c1c;
+        font-size: 13px;
+        margin: 0 0 10px;
+    }
+    .chat-handoff-status {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        margin: 0;
+    }
+    .chat-handoff-status svg { flex-shrink: 0; margin-top: 2px; }
+    .chat-handoff-sent { border-left-color: #22c55e; background: #f0fdf4; color: #166534; }
+    .chat-handoff-declined { border-left-color: #cbd5e1; background: #f8fafc; color: #64748b; }
+    @media (max-width: 576px) {
+        .chat-handoff {
+            margin-left: 56px;
+            max-width: calc(100% - 56px);
+        }
+        .chat-handoff-actions .chat-handoff-btn { flex: 1 1 auto; }
+    }
 </style>
 
 {# AI Chatbot Widget #}
@@ -661,7 +782,9 @@
 } %}
 <div data-controller="chat"
      data-chat-avatar-urls-value="{{ avatarUrls|json_encode|e('html_attr') }}"
-     data-chat-default-avatar-key-value="1">
+     data-chat-default-avatar-key-value="1"
+     data-chat-handoff-enabled-value="{{ this.handoffEnabled ? 'true' : 'false' }}"
+     data-chat-privacy-url-value="{{ path('cookie_policy') }}">
     {# Floating Chat Button #}
     <button
         type="button"

@@ -133,6 +133,11 @@ return static function(ContainerConfigurator $configurator): void
 
     $services->get(\Terlicko\Web\Services\Ai\ConversationTitleGenerator::class)
         ->arg('$model', service('ai.model.utility'));
+
+    $services->get(\Terlicko\Web\Services\Ai\Handoff\HandoffConfig::class)
+        ->arg('$recipient', env('AI_HANDOFF_EMAIL_TO'))
+        ->arg('$sender', env('AI_HANDOFF_EMAIL_FROM'));
+
     $services->load('Terlicko\\Web\\Query\\', __DIR__ . '/../src/Query/**/{*.php}');
 
     /** @see https://github.com/doctrine/migrations/issues/1406 */

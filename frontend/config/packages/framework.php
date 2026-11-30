@@ -43,6 +43,18 @@ return static function (ContainerConfigurator $containerConfigurator): void {
                 'limit' => 12,
                 'interval' => '1 day',
             ],
+            // Hand-off of an unanswered question to the municipal office (sends an e-mail)
+            'ai_handoff_guest' => [
+                'policy' => 'sliding_window',
+                'limit' => 3,
+                'interval' => '1 day',
+            ],
+            // Guest IDs are free to mint, so also cap per IP address
+            'ai_handoff_ip' => [
+                'policy' => 'sliding_window',
+                'limit' => 10,
+                'interval' => '1 day',
+            ],
         ],
     ]);
 };
