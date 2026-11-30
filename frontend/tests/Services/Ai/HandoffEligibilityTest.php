@@ -89,6 +89,14 @@ final class HandoffEligibilityTest extends TestCase
         self::assertSame('Dotaz z webu (asistentka Terka): Chtěl bych se zeptat, kdy se bude opravovat chodník v ulici…', $subject);
     }
 
+    public function testAssistantMarkdownIsMadePlainForTheEmail(): void
+    {
+        self::assertSame(
+            'Úřad najdete na adrese Těrlicko 6. Volejte 596 423 239.',
+            HandoffMailer::plain('Úřad najdete na adrese **Těrlicko 6** [[1]]. Volejte 596 423 239.[[2]]'),
+        );
+    }
+
     private function answerTo(string $question, string $answer): AiMessage
     {
         $conversation = new AiConversation(Uuid::uuid7());

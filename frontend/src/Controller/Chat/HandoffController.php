@@ -112,6 +112,8 @@ final class HandoffController extends AbstractController
         $emailViolations = $this->validator->validate($email, [
             new Assert\NotBlank(),
             new Assert\Length(max: self::EMAIL_MAX_LENGTH),
+            // HTML5 mode requires a domain with a dot ("jan@example" is RFC-valid but useless here)
+            new Assert\Email(mode: Assert\Email::VALIDATION_MODE_HTML5),
             new Assert\Email(mode: Assert\Email::VALIDATION_MODE_STRICT),
         ]);
         if (count($emailViolations) > 0) {

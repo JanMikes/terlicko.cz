@@ -132,6 +132,7 @@ final class HandoffControllerTest extends WebTestCase
         yield 'empty' => [''];
         yield 'no at sign' => ['obcan.example.com'];
         yield 'no domain' => ['obcan@'];
+        yield 'no domain suffix' => ['obcan@example'];
         yield 'header injection' => ["obcan@example.com\r\nBcc: spam@example.com"];
         yield 'not a string' => [['obcan@example.com']];
     }

@@ -1372,8 +1372,9 @@ export default class extends Controller {
             </form>
         `;
 
-        card.querySelector('input[type="email"]').focus();
-        this.scrollToBottom();
+        // Show the form from its top (on mobile it is taller than the chat body)
+        card.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        card.querySelector('input[type="email"]').focus({ preventScroll: true });
     }
 
     handoffDecline(event) {
@@ -1402,7 +1403,8 @@ export default class extends Controller {
 
         this.hideHandoffError(form);
 
-        if (email === '' || !emailInput.checkValidity()) {
+        // checkValidity() alone accepts "jan@example" (no domain suffix)
+        if (email === '' || !emailInput.checkValidity() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
             this.showHandoffError(form, 'Zadejte prosím platnou e-mailovou adresu.', emailInput);
             return;
         }

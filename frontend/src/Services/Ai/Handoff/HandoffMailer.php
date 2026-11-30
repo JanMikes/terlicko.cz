@@ -37,11 +37,11 @@ readonly final class HandoffMailer
 
         $templateData = [
             'question' => $questionText,
-            'answer' => $answer->getContent(),
+            'answer' => self::plain($answer->getContent()),
             'note' => $handoff->getNote(),
             'citizen_email' => $handoff->getEmail(),
             'context' => array_map(
-                static fn ($message): array => ['role' => $message->getRole(), 'content' => $message->getContent()],
+                static fn ($message): array => ['role' => $message->getRole(), 'content' => self::plain($message->getContent())],
                 $this->eligibility->findContext($answer),
             ),
             'asked_at' => $question?->getCreatedAt() ?? $answer->getCreatedAt(),
@@ -57,6 +57,16 @@ readonly final class HandoffMailer
             ->html($this->twig->render('emails/ai_handoff.html.twig', $templateData));
 
         $this->mailer->send($email);
+    }
+
+    /**
+     * Terka's answers are markdown with [[n]] source markers: keep the text readable in the e-mail.
+     */
+    public static function plain(string $content): string
+    {
+        $content = (string) preg_replace('/\s?\[\[\d+\]\]/u', '', $content);
+
+        return str_replace(['**', '__'], '', $content);
     }
 
     public static function subject(string $question): string
