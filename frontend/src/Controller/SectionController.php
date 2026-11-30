@@ -26,7 +26,14 @@ final class SectionController extends AbstractController
         $currentSectionSlug = array_pop($breadcrumbs);
 
         // Build the correct full URL path from Strapi data
-        $correctPath = ltrim($this->strapiLinkHelper->getLinkForSlug($currentSectionSlug), '/');
+        $link = $this->strapiLinkHelper->getLinkForSlug($currentSectionSlug);
+
+        // Unknown slug (or broken parent chain): answer 404 on the requested URL, never redirect to "#"
+        if ($link === StrapiLinkHelper::UNKNOWN_LINK) {
+            throw $this->createNotFoundException(sprintf('Section "%s" does not exist.', $path));
+        }
+
+        $correctPath = ltrim($link, '/');
 
         // If the paths don't match, redirect to the correct URL
         if ($path !== $correctPath) {

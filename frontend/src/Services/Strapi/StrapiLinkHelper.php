@@ -8,6 +8,9 @@ use Terlicko\Web\Value\Content\Data\SekceData;
 
 final class StrapiLinkHelper
 {
+    /** Returned by getLinkForSlug() when the slug (or one of its parents) is not a known section */
+    public const string UNKNOWN_LINK = '#';
+
     /** @var null|array<string, SekceData> */
     private null|array $sections = null;
 
@@ -26,7 +29,7 @@ final class StrapiLinkHelper
             $section = $sections[$currentSlug] ?? null;
 
             if ($section === null) {
-                return '#';
+                return self::UNKNOWN_LINK;
             }
 
             // Check for circular reference where parentSlug equals currentSlug

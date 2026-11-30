@@ -1,25 +1,12 @@
-{% extends 'base.html.twig' %}
+{% extends 'error/_layout.html.twig' %}
 
 {% block title %}Stránka nenalezena{% endblock %}
 
-{% block full_content %}
-    <div class="account-pages pt-2 pt-sm-5 pb-4 pb-sm-5 position-relative">
-        <div class="container">
-            <div class="row justify-content-center">
-                <div class="col-xxl-4 col-lg-5">
-                    <div class="card">
+{% block error_code %}404{% endblock %}
 
-                        <div class="card-body p-4">
-                            <div class="text-center">
-                                <h1 class="text-error mb-4">404</h1>
-                                <h4 class="text-uppercase text-danger mt-3">Stránka nenalezena</h4>
+{% block error_heading %}Stránka nenalezena{% endblock %}
 
-                                <a class="btn btn-info mt-3" href="{{ path('homepage') }}"><i class="mdi mdi-reply" aria-hidden="true"></i> Zpět na úvod</a>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
+{% block error_text %}
+    <p class="lead">Omlouváme se, ale stránku, kterou hledáte, se nepodařilo najít.</p>
+    <p>Mohla být přesunuta, přejmenována nebo odstraněna, případně je v&nbsp;adrese překlep. Zkuste pokračovat některým z&nbsp;odkazů níže, podívat se do mapy stránek, nebo se zeptejte naší asistentky Terky.</p>
 {% endblock %}

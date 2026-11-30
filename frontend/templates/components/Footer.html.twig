@@ -36,9 +36,11 @@
                 <div class="col-sm-6 text-sm-end">
                     <a href="{{ path('pristupnost') }}" class="d-inline-block mx-2">Přístupnost</a>
                     <a href="{{ path('cookie_policy') }}" class="d-inline-block mx-2">Cookies a soukromí</a>
-                    {% for odkaz in computed.footer.Odkazy %}
-                        <twig:Odkaz data="{{ odkaz.Odkaz }}" class="d-inline-block mx-2">{{ odkaz.Text }}</twig:Odkaz>
-                    {% endfor %}
+                    {% if computed.footer %}
+                        {% for odkaz in computed.footer.Odkazy %}
+                            <twig:Odkaz data="{{ odkaz.Odkaz }}" class="d-inline-block mx-2">{{ odkaz.Text }}</twig:Odkaz>
+                        {% endfor %}
+                    {% endif %}
                 </div>
             </div>
         </div>
