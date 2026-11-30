@@ -2,20 +2,28 @@
 
 declare(strict_types=1);
 
-use Symfony\Config\FrameworkConfig;
-use function Symfony\Component\DependencyInjection\Loader\Configurator\param;
+use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 
-return static function (FrameworkConfig $framework): void {
-    $httpClientConfig = $framework->httpClient();
-
-    $httpClientConfig->scopedClient('strapi.client')
-        ->authBearer(param('strapi.api_key'))
-        ->baseUri(param('strapi.api_uri'))
-        ->header('Accept', 'application/json');
-
-    $httpClientConfig->scopedClient('openai.client')
-        ->authBearer(param('openai.api_key'))
-        ->baseUri('https://api.openai.com/v1/')
-        ->header('Content-Type', 'application/json')
-        ->timeout(60.0);
+return static function (ContainerConfigurator $containerConfigurator): void {
+    $containerConfigurator->extension('framework', [
+        'http_client' => [
+            'scoped_clients' => [
+                'strapi.client' => [
+                    'auth_bearer' => '%strapi.api_key%',
+                    'base_uri' => '%strapi.api_uri%',
+                    'headers' => [
+                        'Accept' => 'application/json',
+                    ],
+                ],
+                'openai.client' => [
+                    'auth_bearer' => '%openai.api_key%',
+                    'base_uri' => 'https://api.openai.com/v1/',
+                    'headers' => [
+                        'Content-Type' => 'application/json',
+                    ],
+                    'timeout' => 60.0,
+                ],
+            ],
+        ],
+    ]);
 };

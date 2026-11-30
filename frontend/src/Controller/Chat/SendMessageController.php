@@ -12,7 +12,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
-use Symfony\Component\RateLimiter\RateLimiterFactory;
+use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 use Symfony\Component\Routing\Attribute\Route;
 use Terlicko\Web\Services\Ai\CitationFormatter;
 use Terlicko\Web\Services\Ai\ContextBuilder;
@@ -35,8 +35,8 @@ final class SendMessageController extends AbstractController
         private readonly OpenAiChatService $openAiChatService,
         private readonly CitationFormatter $citationFormatter,
         private readonly ConversationTitleGenerator $titleGenerator,
-        private readonly RateLimiterFactory $aiChatMessagesLimiter,
-        private readonly RateLimiterFactory $aiChatDailyLimiter,
+        private readonly RateLimiterFactoryInterface $aiChatMessagesLimiter,
+        private readonly RateLimiterFactoryInterface $aiChatDailyLimiter,
     ) {
     }
 
