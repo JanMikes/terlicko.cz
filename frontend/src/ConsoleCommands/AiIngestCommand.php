@@ -113,7 +113,7 @@ final class AiIngestCommand extends Command
                     $io->warning(sprintf('Failed to process %s %s: %s', $type, $file['name'], $e->getMessage()));
 
                     if ($type === 'image') {
-                        // Record failure to prevent retrying (paid OCR) on next run
+                        // Record the failure (the document counts as known); the next run retries the OCR
                         try {
                             $this->ingestionService->recordFailedImage($publicUrl, $description['title'], $description['metadata'], $e->getMessage());
                         } catch (\Throwable) {
