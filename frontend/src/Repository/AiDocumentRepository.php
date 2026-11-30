@@ -69,6 +69,37 @@ final class AiDocumentRepository extends ServiceEntityRepository
     }
 
     /**
+     * Content documents (Strapi entries, not files) of one metadata type, e.g. "aktualita".
+     * The type lives in the metadata JSON; decoded in PHP so a malformed row never breaks the query.
+     *
+     * @return array<string, string> document id => source URL
+     */
+    public function findContentSourceUrlsByMetadataType(string $metadataType): array
+    {
+        $rows = $this->getEntityManager()->getConnection()
+            ->executeQuery("SELECT id, source_url, metadata FROM ai_documents WHERE type IN ('webpage', 'faq')")
+            ->fetchAllAssociative();
+
+        $urls = [];
+        foreach ($rows as $row) {
+            $metadata = json_decode(is_string($row['metadata']) ? $row['metadata'] : '', true);
+            if (is_array($metadata) && ($metadata['type'] ?? null) === $metadataType && is_string($row['id']) && is_string($row['source_url'])) {
+                $urls[$row['id']] = $row['source_url'];
+            }
+        }
+
+        return $urls;
+    }
+
+    public function deleteBySourceUrl(string $sourceUrl): int
+    {
+        return (int) $this->getEntityManager()->getConnection()->executeStatement(
+            'DELETE FROM ai_documents WHERE source_url = ?',
+            [$sourceUrl],
+        );
+    }
+
+    /**
      * Delete documents by id; chunks and embeddings go with them (ON DELETE CASCADE).
      *
      * @param array<string> $ids

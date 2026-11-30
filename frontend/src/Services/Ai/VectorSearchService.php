@@ -9,6 +9,17 @@ use Terlicko\Web\Repository\AiEmbeddingRepository;
 readonly final class VectorSearchService
 {
     /**
+     * Multipliers of the fused (RRF) score per document type. RRF scores are flat (rank 1 vs
+     * rank 10 is only ~1.15x), so these are modest: 1.1 lifts a web page ~6 ranks over PDF
+     * attachments; a curated FAQ answer gets a bit more - it wins near-ties, but a FAQ ranked
+     * far down never jumps over the clearly best hit.
+     */
+    public const array TYPE_BOOST = [
+        'webpage' => 1.1,
+        'faq' => 1.15,
+    ];
+
+    /**
      * Czech question words to strip from queries before embedding generation
      * These words don't add semantic meaning and dilute the embedding quality
      *
@@ -225,7 +236,7 @@ readonly final class VectorSearchService
         );
 
         // 4. Merge with RRF
-        $merged = $this->mergeWithRRF($resultsOriginal, $resultsNormalized);
+        $merged = self::mergeWithRRF($resultsOriginal, $resultsNormalized);
 
         // 5. Check for webpage presence and apply fallback if needed
         $hasWebpage = false;
@@ -296,7 +307,7 @@ readonly final class VectorSearchService
      * @param array<array<string, mixed>> $results2
      * @return array<array<string, mixed>>
      */
-    private function mergeWithRRF(array $results1, array $results2, float $k = 60): array
+    public static function mergeWithRRF(array $results1, array $results2, float $k = 60): array
     {
         /** @var array<string, float> $scores */
         $scores = [];
@@ -330,11 +341,10 @@ readonly final class VectorSearchService
             $dataByChunk[$chunkId] = $existing;
         }
 
-        // Small webpage boost (the only one): official web pages over PDF attachments
+        // Small boosts: official web pages over PDF attachments, curated FAQ answers slightly more
         foreach ($scores as $chunkId => $score) {
-            if (($dataByChunk[$chunkId]['document_type'] ?? '') === 'webpage') {
-                $scores[$chunkId] = $score * 1.1;
-            }
+            $type = $dataByChunk[$chunkId]['document_type'] ?? '';
+            $scores[$chunkId] = $score * (is_string($type) ? (self::TYPE_BOOST[$type] ?? 1.0) : 1.0);
         }
 
         // Sort by RRF score (descending)

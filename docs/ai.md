@@ -75,6 +75,34 @@ It uses a **Retrieval-Augmented Generation (RAG)** architecture built around the
 
 ---
 
+## Curated answers ("Terka – otázky a odpovědi")
+
+- Strapi collection type `terka-faq` (draft & publish). Used only by the chat, never rendered on the website.
+  Fields: `Otazka` (citizen-style question), `Odpoved` (markdown), `Klicova_slova` (synonyms), `Kategorie`,
+  `Platnost_do` (after this day the answer is not used), `Zdroj_url` (page or document the answer cites).
+- Every published, non-expired entry is its own document (`ai_documents.type = 'faq'`, metadata type `faq`),
+  chunk text `Otázka: … / Odpověď: … / Klíčová slova: …`.
+- Citation URL: `Zdroj_url` (absolute, or a path on terlicko.cz) else the homepage, plus `#terka-faq-<documentId>`.
+  The fragment keeps the FAQ document apart from the cited page's own document; browsers ignore it, so the link never 404s.
+- Ranking: RRF score ×1.15 (web pages ×1.1); the "web page in top 5" fallback is unchanged (web pages only).
+  Context label "ověřená odpověď úřadu"; the system prompt treats it as the most reliable source unless a newer one contradicts it.
+- If Strapi refuses `/api/terka-faqs` (403/404: not deployed yet, token without permission) the ingest goes on and keeps
+  the indexed answers. Strapi's bootstrap grants find/findOne to every custom API token that can read aktuality.
+
+## Instant re-index (Strapi webhook → `ai:ingest-pending`)
+
+1. Strapi calls `POST /webhook/strapi-clear-cache` (entry.* and media.* events). Besides clearing the cache, the controller
+   only inserts a row into `ai_reindex_requests` (content type + documentId, or the media URL). Nothing heavy runs in the web request.
+2. Cron runs `bin/console ai:ingest-pending` every 5 minutes in the ingest job container. Empty queue = immediate exit.
+3. Per changed content type: re-extract that type, ingest every item (unchanged ones skipped by content hash, so only the
+   changed entry is embedded), delete documents of that type that disappeared (unpublished, hidden, expired, deleted;
+   guarded against an empty/truncated Strapi answer), ingest attachments of changed entries (PDF parsing in the isolated child process).
+   Media events: a file deleted from the media library is removed from the index; a new/changed file is ingested.
+4. Failed runs are retried (max 3 attempts per request); a Postgres advisory lock keeps it and the nightly `ai:ingest` from running in parallel.
+5. The nightly full `ai:ingest` stays the safety net (e.g. files left by an unpublished entry, URL changes from a renamed menu item).
+
+---
+
 ## Conversation Persistence
 
 - Each visitor is identified by a **guest_id** cookie.

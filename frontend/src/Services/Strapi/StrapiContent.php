@@ -22,6 +22,7 @@ use Terlicko\Web\Value\Content\Data\DlazdiceData;
 use Terlicko\Web\Value\Content\Data\FileData;
 use Terlicko\Web\Value\Content\Data\ImageData;
 use Terlicko\Web\Value\Content\Data\TagData;
+use Terlicko\Web\Value\Content\Data\TerkaFaqData;
 
 /**
  * @phpstan-import-type AktualitaDataArray from AktualitaData
@@ -37,6 +38,7 @@ use Terlicko\Web\Value\Content\Data\TagData;
  * @phpstan-import-type KalendarAkciDataArray from KalendarAkciData
  * @phpstan-import-type HomepageDataArray from HomepageData
  * @phpstan-import-type FooterDataArray from FooterData
+ * @phpstan-import-type TerkaFaqDataArray from TerkaFaqData
  */
 readonly final class StrapiContent
 {
@@ -442,5 +444,32 @@ readonly final class StrapiContent
         return FooterData::createFromStrapiResponse(
             $strapiResponse['data']
         );
+    }
+
+    /**
+     * Published, non-expired curated answers for the AI assistant (never shown on the web).
+     * Strapi REST returns only published entries by default (draft & publish).
+     *
+     * @return array<TerkaFaqData>
+     */
+    public function getTerkaFaqData(): array
+    {
+        /** @var array{data: array<TerkaFaqDataArray>} $strapiResponse */
+        $strapiResponse = $this->strapiClient->getApiResource('terka-faqs',
+            populateLevel: 1,
+            filters: [
+                '$or' => [
+                    ['Platnost_do' => ['$null' => true]],
+                    ['Platnost_do' => ['$gte' => $this->clock->now()->format('Y-m-d')]],
+                ],
+            ],
+            pagination: [
+                'limit' => 1000,
+                'start' => 0,
+            ],
+            sort: ['id:asc'],
+        );
+
+        return TerkaFaqData::createManyFromStrapiResponse($strapiResponse['data']);
     }
 }

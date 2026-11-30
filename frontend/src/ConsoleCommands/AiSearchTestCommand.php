@@ -50,7 +50,8 @@ final class AiSearchTestCommand extends Command
 
         $pdfCount = count(array_filter($results, fn($r) => $r['document_type'] === 'pdf'));
         $webpageCount = count(array_filter($results, fn($r) => $r['document_type'] === 'webpage'));
-        $io->success(sprintf('Results: %d PDFs, %d Webpages', $pdfCount, $webpageCount));
+        $faqCount = count(array_filter($results, fn($r) => $r['document_type'] === 'faq'));
+        $io->success(sprintf('Results: %d PDFs, %d Webpages, %d FAQ answers', $pdfCount, $webpageCount, $faqCount));
 
         return Command::SUCCESS;
     }

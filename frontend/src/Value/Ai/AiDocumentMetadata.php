@@ -14,7 +14,10 @@ use DateTimeImmutable;
  */
 readonly final class AiDocumentMetadata
 {
-    public const array TYPES = ['aktualita', 'uredni_deska', 'kalendar_akci', 'sekce', 'stranka', 'pdf', 'image'];
+    public const array TYPES = ['aktualita', 'uredni_deska', 'kalendar_akci', 'sekce', 'stranka', 'faq', 'pdf', 'image'];
+
+    /** Curated answer from Strapi "Terka – otázky a odpovědi" (chat only, not a web page) */
+    public const string TYPE_FAQ = 'faq';
 
     public function __construct(
         public string $type,
