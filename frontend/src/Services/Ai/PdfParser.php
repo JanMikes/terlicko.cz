@@ -51,23 +51,27 @@ readonly final class PdfParser
     }
 
     /**
-     * Clean and normalize PDF text
+     * Clean and normalize PDF text, keeping line and paragraph breaks
+     * (the chunker uses them to split at headings like "Čl. 3" or "§ 5").
      */
     public function cleanText(string $text): string
     {
         // Sanitize to valid UTF-8 first
         $text = TextSanitizer::sanitizeUtf8($text);
 
-        // Remove excessive whitespace
-        $text = preg_replace('/\s+/', ' ', $text) ?? $text;
+        // Normalize line breaks (form feed = page break)
+        $text = str_replace(["\r\n", "\r", "\f"], "\n", $text);
+
+        // Collapse horizontal whitespace (tabs, non-breaking spaces) but keep newlines
+        $text = preg_replace('/[^\S\n]+/u', ' ', $text) ?? $text;
 
         // Remove non-printable characters except newlines
         $text = preg_replace('/[^\P{C}\n]+/u', '', $text) ?? $text;
 
-        // Normalize line breaks
-        $text = str_replace(["\r\n", "\r"], "\n", $text);
+        // Trim each line
+        $text = preg_replace('/^ +| +$/m', '', $text) ?? $text;
 
-        // Remove multiple consecutive newlines
+        // At most one empty line between paragraphs
         $text = preg_replace('/\n{3,}/', "\n\n", $text) ?? $text;
 
         return trim($text);
