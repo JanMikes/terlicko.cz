@@ -136,11 +136,23 @@ PROMPT;
             $history = $q['history'] ?? [];
 
             $retrievalStart = microtime(true);
-            // Same retrieval call as SendMessageController (history rewrite + dual-query search)
-            $search = $this->vectorSearchService->searchForChat($q['question'], $history, 20);
-            /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null}> $results */
-            $results = $search['results'];
-            $context = $this->contextBuilder->buildContext($results);
+            try {
+                // Same retrieval call as SendMessageController (history rewrite + dual-query search)
+                $search = $this->vectorSearchService->searchForChat($q['question'], $history, 20);
+                /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null}> $results */
+                $results = $search['results'];
+                $context = $this->contextBuilder->buildContext($results);
+            } catch (\Throwable $e) {
+                // One failed search must not abort the whole run: it counts as an error for every model
+                foreach ($models as $model) {
+                    $row = ['id' => $q['id'], 'question' => $q['question'], 'model' => $model->label(), 'error' => 'retrieval: ' . $e->getMessage()];
+                    fwrite($out, json_encode($row, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n");
+                    $rowsByModel[$model->label()][] = $row;
+                    $io->progressAdvance();
+                }
+
+                continue;
+            }
             $retrievalMs = (int) ((microtime(true) - $retrievalStart) * 1000);
 
             $messages = [...$history, ['role' => 'user', 'content' => $q['question']]];
