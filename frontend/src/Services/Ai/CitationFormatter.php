@@ -12,7 +12,7 @@ readonly final class CitationFormatter
     /**
      * Format sources as JSON citations
      *
-     * @param array<array{url: string, title: string, type?: string}> $sources
+     * @param array<array{index?: int, url: string, title: string, type?: string}> $sources
      */
     public function formatAsJson(array $sources): string
     {
