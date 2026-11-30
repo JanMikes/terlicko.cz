@@ -77,6 +77,14 @@ PROMPT;
     }
 
     /**
+     * Same prompt and pipeline, different model — used by `ai:eval` to compare models.
+     */
+    public function withModel(ModelProfile $model): self
+    {
+        return new self($this->openaiClient, $model);
+    }
+
+    /**
      * Generate chat completion
      *
      * @param array<array{role: string, content: string}> $messages
