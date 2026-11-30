@@ -232,7 +232,12 @@ readonly final class ContentNormalizer
         $text = "**Soubory ke stažení:**\n\n";
 
         foreach ($data->Soubor as $soubor) {
-            $text .= "- " . $soubor->Nadpis . "\n";
+            if ($soubor->Soubor === null) {
+                $text .= "- " . $soubor->Nadpis . "\n";
+                continue;
+            }
+
+            $text .= sprintf("- [%s](%s)\n", $soubor->Nadpis, AiContentExtractor::publicUrl($soubor->Soubor->url));
         }
 
         $text .= "\n";

@@ -5,18 +5,29 @@ declare(strict_types=1);
 namespace Terlicko\Web\Services\Ai;
 
 use DateTimeImmutable;
+use Symfony\Component\String\Slugger\AsciiSlugger;
 use Terlicko\Web\Services\Strapi\StrapiContent;
 use Terlicko\Web\Services\Strapi\StrapiLinkHelper;
+use Terlicko\Web\Value\Ai\AiAttachment;
 use Terlicko\Web\Value\Ai\AiContentItem;
+use Terlicko\Web\Value\Ai\AiDocumentMetadata;
+use Terlicko\Web\Value\Content\Data\FileData;
+use Terlicko\Web\Value\Content\Data\ImageData;
 use Terlicko\Web\Value\Content\Data\KalendarAkciData;
+use Terlicko\Web\Value\Content\Data\SekceData;
+use Terlicko\Web\Value\Content\Data\SouboryKeStazeniComponentData;
 use Terlicko\Web\Value\Content\Data\UredniDeskaData;
 
 /**
- * Extracts and normalizes content from Strapi for AI RAG ingestion
+ * Extracts and normalizes content from Strapi for AI RAG ingestion.
+ * Only publicly visible, non-expired content is extracted.
  */
 readonly final class AiContentExtractor
 {
-    private const PUBLIC_BASE_URL = 'https://terlicko.cz';
+    public const string PUBLIC_BASE_URL = 'https://terlicko.cz';
+
+    // Strapi maxLimit (strapi/config/api.js) - fetch everything, not just the default 100/500
+    private const int FETCH_LIMIT = 1000;
 
     public function __construct(
         private StrapiContent $strapiContent,
@@ -25,50 +36,143 @@ readonly final class AiContentExtractor
     ) {}
 
     /**
-     * Extract all content types
+     * Extract all content types. The order matters: when a file is attached to several
+     * items, the first item wins as its parent (see buildFileParents()).
      *
      * @return iterable<AiContentItem>
      */
     public function extractAll(): iterable
     {
-        yield from $this->extractAktuality();
-        yield from $this->extractSekce();
         yield from $this->extractUredniDeska();
+        yield from $this->extractAktuality();
         yield from $this->extractKalendarAkci();
+        yield from $this->extractSekce();
     }
 
     /**
-     * Extract news/aktuality content
+     * Map of public file URL => the content item it is attached to (first item wins) and the file's label there.
      *
+     * @param iterable<AiContentItem> $items
+     * @return array<string, array{item: AiContentItem, name: string}>
+     */
+    public function buildFileParents(iterable $items): array
+    {
+        $parents = [];
+
+        foreach ($items as $item) {
+            foreach ($item->attachments as $attachment) {
+                $parents[$attachment->url] ??= ['item' => $item, 'name' => $attachment->name];
+            }
+        }
+
+        return $parents;
+    }
+
+    /**
+     * Title and metadata for an uploaded file (PDF/image). Files attached to a content item
+     * are titled "<parent title> – <file label>" and inherit the parent's dates.
+     *
+     * @param 'pdf'|'image' $type
+     * @param array<string, array{item: AiContentItem, name: string}> $fileParents
+     * @return array{title: string, metadata: AiDocumentMetadata}
+     */
+    public function describeFile(
+        string $type,
+        string $publicUrl,
+        string $fileName,
+        null|string $caption,
+        DateTimeImmutable $uploadedAt,
+        array $fileParents,
+    ): array {
+        $parent = $fileParents[$publicUrl] ?? null;
+
+        if ($parent === null) {
+            return [
+                'title' => self::withoutExtension($caption ?: $fileName),
+                'metadata' => new AiDocumentMetadata(type: $type, url: $publicUrl, publishedAt: $uploadedAt),
+            ];
+        }
+
+        $parentItem = $parent['item'];
+
+        return [
+            'title' => $parentItem->title . ' – ' . self::withoutExtension($parent['name']),
+            'metadata' => new AiDocumentMetadata(
+                type: $type,
+                url: $publicUrl,
+                publishedAt: $parentItem->metadata->publishedAt ?? $uploadedAt,
+                validUntil: $parentItem->metadata->validUntil,
+                eventDate: $parentItem->metadata->eventDate,
+                parentTitle: $parentItem->title,
+            ),
+        ];
+    }
+
+    private static function withoutExtension(string $name): string
+    {
+        return preg_replace('/\.(pdf|jpe?g|png|gif|webp|docx?|xlsx?)$/i', '', trim($name)) ?? $name;
+    }
+
+    /**
+     * Public URLs of files attached to úřední deska items that are hidden or expired.
+     * Such files must not be indexed (unless also attached to some visible item).
+     *
+     * @return array<string, true>
+     */
+    public function extractHiddenAttachmentUrls(): array
+    {
+        $visibleSlugs = [];
+        foreach ($this->strapiContent->getUredniDeskyData(limit: self::FETCH_LIMIT, shouldHideIfExpired: true) as $item) {
+            $visibleSlugs[(string) $item->slug] = true;
+        }
+
+        $hidden = [];
+        foreach ($this->strapiContent->getUredniDeskyData(limit: self::FETCH_LIMIT) as $item) {
+            if (isset($visibleSlugs[(string) $item->slug])) {
+                continue;
+            }
+
+            foreach ($item->Soubory as $file) {
+                $hidden[self::publicUrl($file->url)] = true;
+            }
+        }
+
+        return $hidden;
+    }
+
+    /**
      * @return iterable<AiContentItem>
      */
     public function extractAktuality(): iterable
     {
-        $aktuality = $this->strapiContent->getAktualityData();
+        // getAktualityData() only returns items with Zobrazovat = true
+        foreach ($this->strapiContent->getAktualityData(limit: self::FETCH_LIMIT) as $item) {
+            $attachments = $this->fileAttachments($item->Soubory);
+            $text = $item->Popis . $this->attachmentsText($attachments);
 
-        foreach ($aktuality as $item) {
-            $url = self::PUBLIC_BASE_URL . '/aktuality/' . $item->slug;
+            if ($item->Obrazek !== null) {
+                $attachments[] = $this->imageAttachment($item->Obrazek);
+            }
 
             yield new AiContentItem(
-                url: $url,
                 title: $item->Nadpis,
-                type: 'aktuality',
-                normalizedText: $item->Popis,
-                createdAt: $item->DatumZverejneni,
+                normalizedText: $text,
+                metadata: new AiDocumentMetadata(
+                    type: 'aktualita',
+                    url: self::PUBLIC_BASE_URL . '/aktualita/' . $item->slug,
+                    publishedAt: $item->DatumZverejneni,
+                ),
+                attachments: $attachments,
             );
         }
     }
 
     /**
-     * Extract section pages content
-     *
      * @return iterable<AiContentItem>
      */
     public function extractSekce(): iterable
     {
-        $sectionSlugs = $this->strapiContent->getSectionSlugs();
-
-        foreach ($sectionSlugs as $slug => $sectionBasic) {
+        foreach ($this->strapiContent->getSectionSlugs() as $slug => $sectionBasic) {
             $section = $this->strapiContent->getSekceData($slug);
             $relativeUrl = $this->strapiLinkHelper->getLinkForSlug($slug);
 
@@ -77,8 +181,6 @@ readonly final class AiContentExtractor
                 continue;
             }
 
-            $url = self::PUBLIC_BASE_URL . $relativeUrl;
-
             $normalizedText = $this->normalizeSekceContent($section);
 
             // Skip sections with no meaningful content
@@ -86,80 +188,191 @@ readonly final class AiContentExtractor
                 continue;
             }
 
+            $attachments = [];
+            foreach ($section->Komponenty as $component) {
+                if ($component->data instanceof SouboryKeStazeniComponentData) {
+                    foreach ($component->data->Soubor as $soubor) {
+                        if ($soubor->Soubor !== null) {
+                            $attachments[] = new AiAttachment(self::publicUrl($soubor->Soubor->url), $soubor->Nadpis);
+                        }
+                    }
+                }
+            }
+
             yield new AiContentItem(
-                url: $url,
                 title: $section->Nazev,
-                type: 'sekce',
                 normalizedText: $normalizedText,
-                createdAt: new DateTimeImmutable(),
+                metadata: new AiDocumentMetadata(
+                    type: 'sekce',
+                    url: self::PUBLIC_BASE_URL . $relativeUrl,
+                ),
+                attachments: $attachments,
             );
         }
     }
 
     /**
-     * Extract official board content
+     * Only visible (Zobrazovat) and non-expired notices.
      *
      * @return iterable<AiContentItem>
      */
     public function extractUredniDeska(): iterable
     {
-        $uredniDesky = $this->strapiContent->getUredniDeskyData();
+        $items = $this->strapiContent->getUredniDeskyData(limit: self::FETCH_LIMIT, shouldHideIfExpired: true);
 
-        foreach ($uredniDesky as $item) {
-            $url = self::PUBLIC_BASE_URL . '/uredni-deska/dokument/' . $item->slug;
-            $normalizedText = $this->normalizeUredniDeskaContent($item);
+        foreach ($items as $item) {
+            $attachments = $this->fileAttachments($item->Soubory);
 
             yield new AiContentItem(
-                url: $url,
                 title: $item->Nadpis,
-                type: 'uredni_deska',
-                normalizedText: $normalizedText,
-                createdAt: $item->Datum_zverejneni,
+                normalizedText: $this->normalizeUredniDeskaContent($item, $attachments),
+                metadata: new AiDocumentMetadata(
+                    type: 'uredni_deska',
+                    url: self::PUBLIC_BASE_URL . '/uredni-deska/dokument/' . $item->slug,
+                    publishedAt: $item->Datum_zverejneni,
+                    validUntil: $item->Datum_stazeni,
+                ),
+                attachments: $attachments,
             );
         }
     }
 
     /**
-     * Extract calendar events content
+     * Upcoming calendar events. Every event gets its own URL (detail page if it has a slug).
      *
      * @return iterable<AiContentItem>
      */
     public function extractKalendarAkci(): iterable
     {
-        $events = $this->strapiContent->getKalendarAkciData();
+        $usedUrls = [];
 
-        foreach ($events as $item) {
-            $normalizedText = $this->normalizeKalendarAkciContent($item);
-            $title = $item->Nazev ?? 'Událost';
+        foreach ($this->strapiContent->getKalendarAkciData() as $item) {
+            $attachments = $item->Dokumenty !== null ? $this->souboryAttachments($item->Dokumenty) : [];
+            $normalizedText = $this->normalizeKalendarAkciContent($item, $attachments);
 
             // Skip events without meaningful content
             if (trim($normalizedText) === '') {
                 continue;
             }
 
+            if ($item->FotkaDetail !== null) {
+                $attachments[] = $this->imageAttachment($item->FotkaDetail);
+            }
+
+            $url = self::uniqueUrl($this->eventUrl($item), $usedUrls);
+            $usedUrls[$url] = true;
+
             yield new AiContentItem(
-                url: self::PUBLIC_BASE_URL . '/kalendar-akci',
-                title: $title,
-                type: 'kalendar_akci',
+                title: $item->Nazev ?? 'Událost',
                 normalizedText: $normalizedText,
-                createdAt: $item->Datum ?? new DateTimeImmutable(),
+                metadata: new AiDocumentMetadata(
+                    type: 'kalendar_akci',
+                    url: $url,
+                    publishedAt: null,
+                    validUntil: $item->DatumDo,
+                    eventDate: $item->Datum,
+                ),
+                attachments: $attachments,
             );
         }
     }
 
+    public static function publicUrl(string $url): string
+    {
+        if (str_starts_with($url, 'http://') || str_starts_with($url, 'https://')) {
+            return $url;
+        }
+
+        return self::PUBLIC_BASE_URL . '/' . ltrim($url, '/');
+    }
+
+    private function eventUrl(KalendarAkciData $item): string
+    {
+        if ($item->slug !== null && $item->slug !== '') {
+            return self::PUBLIC_BASE_URL . '/kalendar-akci/' . rawurlencode($item->slug);
+        }
+
+        // No detail page - anchor on the calendar listing, stable across runs
+        $fragment = (new AsciiSlugger('cs'))->slug($item->Nazev ?? 'udalost')->lower()->toString();
+        if ($item->Datum !== null) {
+            $fragment .= '-' . $item->Datum->format('Y-m-d');
+        }
+
+        return self::PUBLIC_BASE_URL . '/kalendar-akci#' . $fragment;
+    }
+
     /**
-     * Normalize section content using component normalizer
+     * @param array<string, true> $usedUrls
      */
-    private function normalizeSekceContent(\Terlicko\Web\Value\Content\Data\SekceData $section): string
+    private static function uniqueUrl(string $url, array $usedUrls): string
+    {
+        $candidate = $url;
+        $separator = str_contains($url, '#') ? '-' : '#';
+
+        for ($i = 2; isset($usedUrls[$candidate]); $i++) {
+            $candidate = $url . $separator . $i;
+        }
+
+        return $candidate;
+    }
+
+    /**
+     * @param array<FileData> $files
+     * @return list<AiAttachment>
+     */
+    private function fileAttachments(array $files): array
+    {
+        return array_values(array_map(
+            fn (FileData $file): AiAttachment => new AiAttachment(self::publicUrl($file->url), $file->caption ?: $file->name),
+            $files,
+        ));
+    }
+
+    /**
+     * @return list<AiAttachment>
+     */
+    private function souboryAttachments(SouboryKeStazeniComponentData $soubory): array
+    {
+        $attachments = [];
+        foreach ($soubory->Soubor as $soubor) {
+            if ($soubor->Soubor !== null) {
+                $attachments[] = new AiAttachment(self::publicUrl($soubor->Soubor->url), $soubor->Nadpis);
+            }
+        }
+
+        return $attachments;
+    }
+
+    private function imageAttachment(ImageData $image): AiAttachment
+    {
+        return new AiAttachment(self::publicUrl($image->url), $image->caption ?: $image->name);
+    }
+
+    /**
+     * @param list<AiAttachment> $attachments
+     */
+    private function attachmentsText(array $attachments): string
+    {
+        if ($attachments === []) {
+            return '';
+        }
+
+        $text = "\n\n**Přílohy:**\n";
+        foreach ($attachments as $attachment) {
+            $text .= sprintf("- [%s](%s)\n", $attachment->name, $attachment->url);
+        }
+
+        return $text;
+    }
+
+    private function normalizeSekceContent(SekceData $section): string
     {
         $parts = [];
 
-        // Add meta description if available
         if ($section->Meta_description !== null && $section->Meta_description !== '') {
             $parts[] = $section->Meta_description;
         }
 
-        // Normalize all components
         foreach ($section->Komponenty as $component) {
             $normalized = $this->contentNormalizer->normalizeComponent($component);
             if ($normalized !== '') {
@@ -171,32 +384,27 @@ readonly final class AiContentExtractor
     }
 
     /**
-     * Normalize official board item content
+     * @param list<AiAttachment> $attachments
      */
-    private function normalizeUredniDeskaContent(UredniDeskaData $item): string
+    private function normalizeUredniDeskaContent(UredniDeskaData $item, array $attachments): string
     {
         $parts = [];
 
-        // Main description
         if ($item->Popis !== null && $item->Popis !== '') {
             $parts[] = $item->Popis;
         }
 
-        // Publication date
         $parts[] = '**Datum zveřejnění:** ' . $item->Datum_zverejneni->format('d.m.Y');
 
-        // Expiration date if set
         if ($item->Datum_stazeni !== null) {
             $parts[] = '**Platnost do:** ' . $item->Datum_stazeni->format('d.m.Y');
         }
 
-        // Categories
         if (count($item->Kategorie) > 0) {
             $categories = array_map(fn($k) => $k->Nazev, $item->Kategorie);
             $parts[] = '**Kategorie:** ' . implode(', ', $categories);
         }
 
-        // Responsible person
         if ($item->Zodpovedna_osoba !== null) {
             $person = $item->Zodpovedna_osoba;
             $personInfo = $person->Jmeno;
@@ -209,28 +417,20 @@ readonly final class AiContentExtractor
             $parts[] = '**Zodpovědná osoba:** ' . $personInfo;
         }
 
-        // Files
-        if (count($item->Soubory) > 0) {
-            $files = array_map(fn($f) => $f->name, $item->Soubory);
-            $parts[] = '**Přílohy:** ' . implode(', ', $files);
-        }
-
-        return implode("\n\n", $parts);
+        return implode("\n\n", $parts) . $this->attachmentsText($attachments);
     }
 
     /**
-     * Normalize calendar event content
+     * @param list<AiAttachment> $attachments
      */
-    private function normalizeKalendarAkciContent(KalendarAkciData $item): string
+    private function normalizeKalendarAkciContent(KalendarAkciData $item, array $attachments): string
     {
         $parts = [];
 
-        // Event description
         if ($item->Popis !== null && $item->Popis !== '') {
             $parts[] = $item->Popis;
         }
 
-        // Date range
         if ($item->Datum !== null) {
             $dateStr = $item->Datum->format('d.m.Y H:i');
             if ($item->DatumDo !== null) {
@@ -239,16 +439,14 @@ readonly final class AiContentExtractor
             $parts[] = '**Termín:** ' . $dateStr;
         }
 
-        // Organizer
+        if ($item->MistoKonani !== null && $item->MistoKonani !== '') {
+            $parts[] = '**Místo konání:** ' . $item->MistoKonani;
+        }
+
         if ($item->Poradatel !== null && $item->Poradatel !== '') {
             $parts[] = '**Pořadatel:** ' . $item->Poradatel;
         }
 
-        // Linked news article
-        if ($item->Popis !== null) {
-            $parts[] = '**Související článek:** ' . $item->Popis;
-        }
-
-        return implode("\n\n", $parts);
+        return implode("\n\n", $parts) . $this->attachmentsText($attachments);
     }
 }
