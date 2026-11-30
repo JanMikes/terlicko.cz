@@ -132,22 +132,23 @@ final class SendMessageController extends AbstractController
             ], Response::HTTP_BAD_REQUEST);
         }
 
+        // Prior conversation (read BEFORE saving, so the current message is not in it)
+        $priorHistory = $this->conversationManager->getConversationHistory($conversation, 7);
+
         // Save user message
         $this->conversationManager->addMessage($conversation, 'user', $userMessage);
 
-        // Search for relevant context using dual-query RRF (combines original and normalized queries)
-        $searchResults = $this->vectorSearchService->dualQueryHybridSearch($userMessage, 15);
+        // Search for relevant context; follow-ups are rewritten into a standalone question first
+        $search = $this->vectorSearchService->searchForChat($userMessage, $priorHistory, 20);
+        if ($search['search_query'] !== $userMessage) {
+            error_log('Chat search query rewritten: ' . json_encode(['message' => $userMessage, 'search_query' => $search['search_query']], JSON_UNESCAPED_UNICODE));
+        }
         /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string}> $searchResults */
+        $searchResults = $search['results'];
         $contextData = $this->contextBuilder->buildContext($searchResults);
 
-        // Get conversation history
-        $history = $this->conversationManager->getConversationHistory($conversation, 5);
-
-        // Add current message to history
-        $history[] = [
-            'role' => 'user',
-            'content' => $userMessage,
-        ];
+        // The model sees the last 8 messages, each exactly once (7 prior + the current one)
+        $history = [...$priorHistory, ['role' => 'user', 'content' => $userMessage]];
 
         // Stream response
         $response = new StreamedResponse();
