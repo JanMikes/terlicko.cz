@@ -904,6 +904,52 @@ export interface ApiTagyTagy extends Struct.CollectionTypeSchema {
   };
 }
 
+export interface ApiTerkaFaqTerkaFaq extends Struct.CollectionTypeSchema {
+  collectionName: 'terka_faqs';
+  info: {
+    description: 'Ov\u011B\u0159en\u00E9 odpov\u011Bdi \u00FA\u0159adu pro AI asistentku Terku. Pou\u017E\u00EDv\u00E1 je jen chat, na webu se nezobrazuj\u00ED. Terka \u010Derp\u00E1 pouze z publikovan\u00FDch polo\u017Eek, kter\u00E9 nejsou po datu \u201EPlatnost do\u201C.';
+    displayName: 'Terka \u2013 ot\u00E1zky a odpov\u011Bdi';
+    pluralName: 'terka-faqs';
+    singularName: 'terka-faq';
+  };
+  options: {
+    draftAndPublish: true;
+  };
+  attributes: {
+    createdAt: Schema.Attribute.DateTime;
+    createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    Kategorie: Schema.Attribute.Enumeration<
+      [
+        '\u00DA\u0159ad a dokumenty',
+        'Poplatky a platby',
+        'Odpady',
+        'Stavby a bydlen\u00ED',
+        'Doprava a parkov\u00E1n\u00ED',
+        '\u0160koly a \u0161kolky',
+        'Soci\u00E1ln\u00ED slu\u017Eby a zdrav\u00ED',
+        'Kultura, sport a voln\u00FD \u010Das',
+        'Ostatn\u00ED',
+      ]
+    >;
+    Klicova_slova: Schema.Attribute.Text;
+    locale: Schema.Attribute.String & Schema.Attribute.Private;
+    localizations: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::terka-faq.terka-faq'
+    > &
+      Schema.Attribute.Private;
+    Odpoved: Schema.Attribute.RichText & Schema.Attribute.Required;
+    Otazka: Schema.Attribute.String & Schema.Attribute.Required;
+    Platnost_do: Schema.Attribute.Date;
+    publishedAt: Schema.Attribute.DateTime;
+    updatedAt: Schema.Attribute.DateTime;
+    updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    Zdroj_url: Schema.Attribute.String;
+  };
+}
+
 export interface ApiUredniDeskaUredniDeska extends Struct.CollectionTypeSchema {
   collectionName: 'uredni_deskas';
   info: {
@@ -1498,6 +1544,7 @@ declare module '@strapi/strapi' {
       'api::paticka.paticka': ApiPatickaPaticka;
       'api::sekce.sekce': ApiSekceSekce;
       'api::tagy.tagy': ApiTagyTagy;
+      'api::terka-faq.terka-faq': ApiTerkaFaqTerkaFaq;
       'api::uredni-deska.uredni-deska': ApiUredniDeskaUredniDeska;
       'plugin::content-releases.release': PluginContentReleasesRelease;
       'plugin::content-releases.release-action': PluginContentReleasesReleaseAction;

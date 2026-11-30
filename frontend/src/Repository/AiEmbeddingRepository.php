@@ -315,7 +315,7 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
     }
 
     /**
-     * Find similar chunks from webpages only (for fallback search)
+     * Find similar chunks from webpages and curated FAQ answers only (for fallback search)
      *
      * @param array<float> $queryVector
      * @param int $limit
@@ -341,7 +341,7 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
             FROM ai_embeddings e
             INNER JOIN ai_chunks c ON c.id = e.chunk_id
             INNER JOIN ai_documents d ON d.id = c.document_id
-            WHERE d.type = 'webpage'
+            WHERE d.type IN ('webpage', 'faq')
             ORDER BY e.vector <=> :query_vector::vector
             LIMIT :limit
         SQL;

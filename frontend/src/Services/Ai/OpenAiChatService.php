@@ -24,6 +24,7 @@ ZDROJ PRAVDY:
   - Údaje s "platí do" v minulosti a akce s termínem v minulosti označ jako již neplatné/proběhlé, nebo je nepoužij.
   - Totéž platí pro data uvedená přímo v textu (plakáty, pozvánky): porovnej je s dnešním datem. Na dotaz "kdy bude příště" nikdy nepředstavuj proběhlý termín jako budoucí – řekni, kdy byl poslední známý termín a že další zatím není zveřejněn.
   - Když se zdroje liší, dej přednost novějšímu a řekni to.
+  - Zdroj typu "ověřená odpověď úřadu" připravil přímo obecní úřad: ber ho jako nejspolehlivější, pokud mu neodporuje novější zdroj.
 - Otázky vždy vztahuj k Těrlicku. Krátké dotazy ("sport", "svoz") chápej jako "Co k tomu platí v Těrlicku?".
 - Navazující dotazy ("a kdy?", "kolik to stojí?", "2026") vykládej podle předchozí konverzace.
 

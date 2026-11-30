@@ -168,7 +168,59 @@ readonly final class IngestionService
             return $this->result('unchanged', 'Document unchanged');
         }
 
-        return $this->storeDocument($existingDocument, $item->url(), $title, 'webpage', $item->metadata, $contentHash, $content);
+        return $this->storeDocument($existingDocument, $item->url(), $title, self::documentType($item->metadata), $item->metadata, $contentHash, $content);
+    }
+
+    /**
+     * ai_documents.type of a content item: curated FAQ answers get their own type (ranking,
+     * citation icon); every other Strapi entry is a web page.
+     */
+    public static function documentType(AiDocumentMetadata $metadata): string
+    {
+        return $metadata->type === AiDocumentMetadata::TYPE_FAQ ? AiDocumentMetadata::TYPE_FAQ : 'webpage';
+    }
+
+    /**
+     * Targeted prune of ONE content type (metadata type, e.g. "aktualita") after re-extracting
+     * just that type: its documents whose URL was not seen are deleted (unpublished, hidden,
+     * expired, deleted, renamed slug). Guarded against a broken extraction, see PrunePlan::createScoped().
+     *
+     * @param array<string, true> $seenUrls URLs of that type seen in the extraction
+     */
+    public function pruneContentType(string $metadataType, array $seenUrls, bool $dryRun = false): PrunePlan
+    {
+        $plan = PrunePlan::createScoped(
+            $this->documentRepository->findContentSourceUrlsByMetadataType($metadataType),
+            $seenUrls,
+            guarded: $metadataType !== AiDocumentMetadata::TYPE_FAQ,
+        );
+
+        if (!$plan->blocked && !$dryRun) {
+            $this->documentRepository->deleteByIds(array_keys($plan->toDelete));
+        }
+
+        return $plan;
+    }
+
+    /**
+     * @return bool true when a document was deleted
+     */
+    public function deleteBySourceUrl(string $sourceUrl): bool
+    {
+        return $this->documentRepository->deleteBySourceUrl($sourceUrl) > 0;
+    }
+
+    /**
+     * @return array<string, true> source URLs of indexed content documents of one metadata type
+     */
+    public function contentSourceUrls(string $metadataType): array
+    {
+        return array_fill_keys(array_values($this->documentRepository->findContentSourceUrlsByMetadataType($metadataType)), true);
+    }
+
+    public function isIndexed(string $sourceUrl): bool
+    {
+        return $this->documentRepository->findBySourceUrl($sourceUrl) !== null;
     }
 
     /**

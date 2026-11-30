@@ -22,6 +22,7 @@ readonly final class ContextBuilder
         'sekce' => 'stránka webu',
         'stranka' => 'stránka webu',
         'webpage' => 'stránka webu',
+        'faq' => 'ověřená odpověď úřadu',
         'pdf' => 'dokument PDF',
         'image' => 'obrázek (přepis textu)',
     ];

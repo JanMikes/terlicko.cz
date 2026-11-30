@@ -22,6 +22,16 @@ readonly final class PrunePlan
     private const int MIN_TYPE_SIZE = 5;
 
     /**
+     * Curated FAQ answers are exempt from the per-type ratio: several entries legitimately
+     * expire (Platnost do) or get unpublished on the same day, and a FAQ that Strapi refuses
+     * to serve (403/404) is kept by the ingest itself (AiSourceUnavailable), never pruned.
+     */
+    private const array TYPES_WITHOUT_RATIO_GUARD = ['faq'];
+
+    /** Targeted (one content type) prune: this many deletions never need a ratio check. */
+    public const int SCOPED_FREE_DELETES = 5;
+
+    /**
      * @param array<string, string> $toDelete document id => source URL
      */
     private function __construct(
@@ -56,10 +66,36 @@ readonly final class PrunePlan
         $perType = array_count_values(array_intersect_key($types, $existing));
         $deletedPerType = array_count_values(array_intersect_key($types, $toDelete));
         foreach ($deletedPerType as $type => $deleted) {
+            if (in_array($type, self::TYPES_WITHOUT_RATIO_GUARD, true)) {
+                continue;
+            }
+
             $typeTotal = $perType[$type] ?? 0;
             if ($typeTotal >= self::MIN_TYPE_SIZE && $deleted > $typeTotal * self::MAX_TYPE_RATIO) {
                 return new self($toDelete, $total, true, sprintf('%d of %d "%s" documents (limit %d%% per type)', $deleted, $typeTotal, $type, (int) (self::MAX_TYPE_RATIO * 100)));
             }
+        }
+
+        return new self($toDelete, $total, false);
+    }
+
+    /**
+     * Prune of ONE content type after re-extracting only that type (instant re-index).
+     * A handful of deletions (one unpublished entry, a few expired notices) always goes
+     * through; a mass deletion of a guarded type (empty or truncated Strapi answer) is blocked
+     * and left to the nightly run, which has its own guard and alerts.
+     *
+     * @param array<string, string> $existing document id => source URL, documents of that type only
+     * @param array<string, true> $seenUrls
+     */
+    public static function createScoped(array $existing, array $seenUrls, bool $guarded = true): self
+    {
+        $toDelete = array_filter($existing, static fn (string $url): bool => !isset($seenUrls[$url]));
+        $total = count($existing);
+        $deleted = count($toDelete);
+
+        if ($guarded && $deleted > self::SCOPED_FREE_DELETES && $deleted > $total * self::MAX_RATIO) {
+            return new self($toDelete, $total, true, sprintf('%d of %d documents of this type (limit %d%% when more than %d)', $deleted, $total, (int) (self::MAX_RATIO * 100), self::SCOPED_FREE_DELETES));
         }
 
         return new self($toDelete, $total, false);

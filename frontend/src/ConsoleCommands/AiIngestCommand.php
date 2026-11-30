@@ -10,10 +10,13 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Terlicko\Web\Exceptions\AiSourceUnavailable;
 use Terlicko\Web\Services\Ai\AiContentExtractor;
+use Terlicko\Web\Services\Ai\AiIngestLock;
 use Terlicko\Web\Services\Ai\FileExtractor;
 use Terlicko\Web\Services\Ai\IngestionService;
 use Terlicko\Web\Value\Ai\AiContentItem;
+use Terlicko\Web\Value\Ai\AiDocumentMetadata;
 use Terlicko\Web\Value\Ai\PrunePlan;
 
 /**
@@ -30,6 +33,7 @@ final class AiIngestCommand extends Command
         private readonly IngestionService $ingestionService,
         private readonly AiContentExtractor $contentExtractor,
         private readonly FileExtractor $fileExtractor,
+        private readonly AiIngestLock $lock,
     ) {
         parent::__construct();
     }
@@ -50,6 +54,23 @@ final class AiIngestCommand extends Command
         $io = new SymfonyStyle($input, $output);
         $io->title('AI Document Ingestion');
 
+        // ai:ingest-pending runs every few minutes and is short: wait for it, never run in parallel
+        if (!$this->lock->acquire(timeoutSeconds: 1800)) {
+            $io->error('Another AI ingest is still running (lock held for 30 minutes), giving up.');
+
+            return Command::FAILURE;
+        }
+
+        try {
+            return $this->ingest($input, $io);
+        } finally {
+            $this->lock->release();
+        }
+    }
+
+    private function ingest(InputInterface $input, SymfonyStyle $io): int
+    {
+
         $force = (bool) $input->getOption('force');
         $pdfOnly = (bool) $input->getOption('pdf-only');
         $imagesOnly = (bool) $input->getOption('images-only');
@@ -63,6 +84,18 @@ final class AiIngestCommand extends Command
         // Fatal errors (Strapi unreachable...) abort the run before anything is pruned
         try {
             $contentItems = iterator_to_array($this->contentExtractor->extractAll(), false);
+
+            // Optional source: until its API permission is granted Strapi answers 403 - keep its
+            // indexed documents (mark them seen) instead of aborting the whole ingest
+            $faqUnavailable = false;
+            if (!$pdfOnly && !$imagesOnly) {
+                try {
+                    $contentItems = array_merge($contentItems, $this->contentExtractor->extractTerkaFaq());
+                } catch (AiSourceUnavailable $e) {
+                    $faqUnavailable = true;
+                    $io->warning('FAQ (Terka – otázky a odpovědi) skipped, its indexed answers are kept: ' . $e->getMessage());
+                }
+            }
             $fileParents = $this->contentExtractor->buildFileParents($contentItems);
             $hiddenFiles = $this->contentExtractor->extractHiddenAttachmentUrls();
             $pdfFiles = $contentOnly || $imagesOnly ? [] : $this->fileExtractor->extractAllPdfFiles();
@@ -74,7 +107,7 @@ final class AiIngestCommand extends Command
         }
 
         /** @var array<string, true> $seenUrls */
-        $seenUrls = [];
+        $seenUrls = $faqUnavailable ? $this->ingestionService->contentSourceUrls(AiDocumentMetadata::TYPE_FAQ) : [];
         $stats = ['created' => 0, 'updated' => 0, 'unchanged' => 0, 'inaccessible' => 0, 'no_text' => 0, 'skipped' => 0, 'failed' => 0, 'hidden' => 0, 'chunks' => 0];
 
         foreach (['pdf' => $pdfFiles, 'image' => $imageFiles] as $type => $files) {
@@ -128,7 +161,7 @@ final class AiIngestCommand extends Command
 
         if (!$pdfOnly && !$imagesOnly) {
             $io->section('Processing Web Content');
-            $io->comment(sprintf('Found %d content items (úřední deska, aktuality, kalendář akcí, sekce)', count($contentItems)));
+            $io->comment(sprintf('Found %d content items (úřední deska, aktuality, kalendář akcí, sekce, FAQ)', count($contentItems)));
             $progressBar = $io->createProgressBar(count($contentItems));
             $progressBar->start();
 

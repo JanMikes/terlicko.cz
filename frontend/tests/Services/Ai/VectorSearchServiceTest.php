@@ -70,4 +70,31 @@ final class VectorSearchServiceTest extends TestCase
         // Stemmed word still matches its key ("sportu" -> "sport")
         self::assertStringContainsString('tělovýchova', VectorSearchService::expandQuery('informace o sportu'));
     }
+
+    public function testFaqAnswerWinsANearTie(): void
+    {
+        // Both pipelines rank the PDF one place above the FAQ answer
+        $pipeline = [
+            ['chunk_id' => 'pdf', 'document_type' => 'pdf', 'distance' => 0.30, 'keyword_rank' => 0.0],
+            ['chunk_id' => 'faq', 'document_type' => 'faq', 'distance' => 0.31, 'keyword_rank' => 0.0],
+        ];
+
+        $merged = VectorSearchService::mergeWithRRF($pipeline, $pipeline);
+
+        self::assertSame(['faq', 'pdf'], array_column($merged, 'chunk_id'));
+    }
+
+    public function testLowRankedFaqAnswerDoesNotJumpOverTheBestHit(): void
+    {
+        $pipeline = [['chunk_id' => 'best', 'document_type' => 'webpage', 'distance' => 0.2, 'keyword_rank' => 1.0]];
+        for ($i = 1; $i <= 10; $i++) {
+            $pipeline[] = ['chunk_id' => "pdf$i", 'document_type' => 'pdf', 'distance' => 0.4, 'keyword_rank' => 0.0];
+        }
+        $pipeline[] = ['chunk_id' => 'faq', 'document_type' => 'faq', 'distance' => 0.5, 'keyword_rank' => 0.0];
+
+        $order = array_column(VectorSearchService::mergeWithRRF($pipeline, $pipeline), 'chunk_id');
+
+        self::assertSame('best', $order[0]);
+        self::assertGreaterThan(1, array_search('faq', $order, true));
+    }
 }

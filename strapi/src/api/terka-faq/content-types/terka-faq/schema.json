@@ -1,0 +1,47 @@
+{
+  "kind": "collectionType",
+  "collectionName": "terka_faqs",
+  "info": {
+    "singularName": "terka-faq",
+    "pluralName": "terka-faqs",
+    "displayName": "Terka – otázky a odpovědi",
+    "description": "Ověřené odpovědi úřadu pro AI asistentku Terku. Používá je jen chat, na webu se nezobrazují. Terka čerpá pouze z publikovaných položek, které nejsou po datu „Platnost do“."
+  },
+  "options": {
+    "draftAndPublish": true
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "Otazka": {
+      "type": "string",
+      "required": true
+    },
+    "Odpoved": {
+      "type": "richtext",
+      "required": true
+    },
+    "Klicova_slova": {
+      "type": "text"
+    },
+    "Kategorie": {
+      "type": "enumeration",
+      "enum": [
+        "Úřad a dokumenty",
+        "Poplatky a platby",
+        "Odpady",
+        "Stavby a bydlení",
+        "Doprava a parkování",
+        "Školy a školky",
+        "Sociální služby a zdraví",
+        "Kultura, sport a volný čas",
+        "Ostatní"
+      ]
+    },
+    "Platnost_do": {
+      "type": "date"
+    },
+    "Zdroj_url": {
+      "type": "string"
+    }
+  }
+}

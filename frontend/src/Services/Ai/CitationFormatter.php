@@ -103,7 +103,7 @@ readonly final class CitationFormatter
 
         // Separate webpages from other types
         foreach ($sources as $source) {
-            if (($source['type'] ?? '') === 'webpage') {
+            if (in_array($source['type'] ?? '', ['webpage', 'faq'], true)) {
                 $webpages[] = $source;
             } else {
                 $others[] = $source;

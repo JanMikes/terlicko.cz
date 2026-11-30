@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Terlicko\Web\Services\Ai;
 
 use DateTimeImmutable;
+use Symfony\Component\HttpClient\Exception\ClientException;
 use Symfony\Component\String\Slugger\AsciiSlugger;
+use Terlicko\Web\Exceptions\AiSourceUnavailable;
 use Terlicko\Web\Services\Strapi\StrapiContent;
 use Terlicko\Web\Services\Strapi\StrapiLinkHelper;
 use Terlicko\Web\Value\Ai\AiAttachment;
@@ -16,6 +18,7 @@ use Terlicko\Web\Value\Content\Data\ImageData;
 use Terlicko\Web\Value\Content\Data\KalendarAkciData;
 use Terlicko\Web\Value\Content\Data\SekceData;
 use Terlicko\Web\Value\Content\Data\SouboryKeStazeniComponentData;
+use Terlicko\Web\Value\Content\Data\TerkaFaqData;
 use Terlicko\Web\Value\Content\Data\UredniDeskaData;
 
 /**
@@ -28,6 +31,20 @@ readonly final class AiContentExtractor
 
     // Strapi maxLimit (strapi/config/api.js) - fetch everything, not just the default 100/500
     private const int FETCH_LIMIT = 1000;
+
+    /**
+     * Fragment that makes a FAQ answer's source URL unique. FAQ entries are not web pages:
+     * the URL points to the page the editor set as the source (or the homepage), and the
+     * fragment keeps the document apart from that page's own document. Browsers ignore
+     * an unknown fragment, so the citation in the chat never 404s.
+     */
+    public const string FAQ_FRAGMENT_PREFIX = 'terka-faq-';
+
+    /**
+     * Content types (AiDocumentMetadata type) that come from Strapi entries, in the order
+     * extractAll() yields them. FAQ is separate: it is optional (see extractTerkaFaq()).
+     */
+    public const array ENTRY_TYPES = ['uredni_deska', 'aktualita', 'kalendar_akci', 'sekce'];
 
     public function __construct(
         private StrapiContent $strapiContent,
@@ -47,6 +64,104 @@ readonly final class AiContentExtractor
         yield from $this->extractAktuality();
         yield from $this->extractKalendarAkci();
         yield from $this->extractSekce();
+    }
+
+    /**
+     * Items of one content type (AiDocumentMetadata type), for a targeted re-ingest.
+     *
+     * @return iterable<AiContentItem>
+     * @throws AiSourceUnavailable for the FAQ when Strapi does not serve it (yet)
+     */
+    public function extractType(string $type): iterable
+    {
+        return match ($type) {
+            'uredni_deska' => $this->extractUredniDeska(),
+            'aktualita' => $this->extractAktuality(),
+            'kalendar_akci' => $this->extractKalendarAkci(),
+            'sekce' => $this->extractSekce(),
+            AiDocumentMetadata::TYPE_FAQ => $this->extractTerkaFaq(),
+            default => throw new \InvalidArgumentException(sprintf('Unknown AI content type "%s"', $type)),
+        };
+    }
+
+    /**
+     * Published, non-expired curated answers (Strapi "Terka – otázky a odpovědi").
+     * Eager (not a generator), so a missing permission surfaces here, before any ingesting.
+     *
+     * @return list<AiContentItem>
+     * @throws AiSourceUnavailable when Strapi answers 403/404 (type not deployed or token without permission)
+     */
+    public function extractTerkaFaq(): array
+    {
+        try {
+            $entries = $this->strapiContent->getTerkaFaqData();
+        } catch (ClientException $exception) {
+            $status = $exception->getResponse()->getStatusCode();
+            if ($status === 403 || $status === 404) {
+                throw new AiSourceUnavailable(sprintf('Strapi terka-faqs answered %d (check the API token permission find/findOne for "Terka – otázky a odpovědi")', $status), previous: $exception);
+            }
+
+            throw $exception;
+        }
+
+        $items = [];
+        foreach ($entries as $entry) {
+            if ($entry->Otazka === '' || $entry->Odpoved === '') {
+                continue;
+            }
+
+            $items[] = new AiContentItem(
+                title: $entry->Otazka,
+                normalizedText: self::faqText($entry),
+                metadata: new AiDocumentMetadata(
+                    type: AiDocumentMetadata::TYPE_FAQ,
+                    url: self::faqUrl($entry),
+                    publishedAt: $entry->publishedAt,
+                    validUntil: $entry->PlatnostDo,
+                ),
+            );
+        }
+
+        return $items;
+    }
+
+    private static function faqText(TerkaFaqData $entry): string
+    {
+        $parts = [
+            'Otázka: ' . $entry->Otazka,
+            "Odpověď:\n" . $entry->Odpoved,
+        ];
+
+        if ($entry->KlicovaSlova !== null) {
+            $parts[] = 'Klíčová slova: ' . $entry->KlicovaSlova;
+        }
+
+        return implode("\n\n", $parts);
+    }
+
+    /**
+     * Citable URL: the editor's source link (absolute, or a path on terlicko.cz), else the
+     * homepage - never a guessed page. Plus a per-entry fragment (see FAQ_FRAGMENT_PREFIX).
+     */
+    public static function faqUrl(TerkaFaqData $entry): string
+    {
+        $url = self::PUBLIC_BASE_URL . '/';
+        $source = $entry->ZdrojUrl;
+
+        if ($source !== null && preg_match('/\s/', $source) !== 1) {
+            if (preg_match('~^(www\.)?terlicko\.cz(/|$)~i', $source) === 1) {
+                $source = 'https://' . $source;
+            }
+
+            if (preg_match('~^https?://[^/]+~i', $source) === 1 || str_starts_with($source, '/')) {
+                $url = self::publicUrl($source);
+            }
+        }
+
+        // One fragment only: an anchor of the source page is replaced by ours
+        $url = explode('#', $url, 2)[0];
+
+        return $url . '#' . self::FAQ_FRAGMENT_PREFIX . $entry->documentId;
     }
 
     /**

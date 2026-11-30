@@ -5,23 +5,91 @@ declare(strict_types=1);
 namespace Terlicko\Web\Tests\Services\Ai;
 
 use DateTimeImmutable;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\Cache\Adapter\TagAwareAdapter;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
+use Terlicko\Web\Exceptions\AiSourceUnavailable;
 use Terlicko\Web\Services\Ai\AiContentExtractor;
 use Terlicko\Web\Services\Ai\ContentNormalizer;
 use Terlicko\Web\Services\Strapi\StrapiApiClient;
 use Terlicko\Web\Services\Strapi\StrapiContent;
 use Terlicko\Web\Services\Strapi\StrapiLinkHelper;
 use Terlicko\Web\Value\Ai\AiContentItem;
+use Terlicko\Web\Value\Content\Data\TerkaFaqData;
 
 final class AiContentExtractorTest extends TestCase
 {
     /** @var list<array<string, mixed>> filters of every úřední deska request */
     private array $uredniDeskaFilters = [];
+
+    /** @var list<array<string, mixed>> filters of every FAQ request */
+    private array $faqFilters = [];
+
+    public function testFaqEntryBecomesQuestionAnswerDocumentWithCitableUrl(): void
+    {
+        $extractor = $this->extractor(faq: [
+            $this->faq('doc1', 'Kolik stojí poplatek za psa?', "Za prvního psa **300 Kč** ročně.", 'pes, psí známka', '2027-03-31', '/obecni-urad/poplatky'),
+            $this->faq('doc2', 'Kde je sběrný dvůr?', 'Na ulici Lidická.', null, null, null),
+        ]);
+
+        $items = $extractor->extractTerkaFaq();
+
+        self::assertCount(2, $items);
+        self::assertSame('Kolik stojí poplatek za psa?', $items[0]->title);
+        self::assertSame("Otázka: Kolik stojí poplatek za psa?\n\nOdpověď:\nZa prvního psa **300 Kč** ročně.\n\nKlíčová slova: pes, psí známka", $items[0]->normalizedText);
+        self::assertSame([
+            'type' => 'faq',
+            'published_at' => '2026-11-20',
+            'valid_until' => '2027-03-31',
+            'event_date' => null,
+            'url' => 'https://terlicko.cz/obecni-urad/poplatky#terka-faq-doc1',
+            'parent_title' => null,
+        ], $items[0]->metadata->toArray());
+
+        // No source link: the homepage (exists for sure), still unique per entry
+        self::assertSame('https://terlicko.cz/#terka-faq-doc2', $items[1]->url());
+        self::assertStringNotContainsString('Klíčová slova', $items[1]->normalizedText);
+
+        // Only non-expired entries are requested
+        self::assertSame(
+            [['Platnost_do' => ['$null' => '1']], ['Platnost_do' => ['$gte' => '2026-11-30']]],
+            $this->faqFilters[0]['$or'],
+        );
+    }
+
+    /**
+     * @return iterable<string, array{null|string, string}>
+     */
+    public static function faqSourceUrls(): iterable
+    {
+        yield 'path on the website' => ['/kontakty', 'https://terlicko.cz/kontakty#terka-faq-x'];
+        yield 'absolute external' => ['https://www.mvcr.cz/obcanske-prukazy', 'https://www.mvcr.cz/obcanske-prukazy#terka-faq-x'];
+        yield 'own domain without scheme' => ['terlicko.cz/odpady', 'https://terlicko.cz/odpady#terka-faq-x'];
+        yield 'anchor replaced by ours' => ['/odpady#svoz', 'https://terlicko.cz/odpady#terka-faq-x'];
+        yield 'not a link -> homepage' => ['viz úřední deska', 'https://terlicko.cz/#terka-faq-x'];
+        yield 'relative without slash -> homepage' => ['odpady', 'https://terlicko.cz/#terka-faq-x'];
+        yield 'empty -> homepage' => [null, 'https://terlicko.cz/#terka-faq-x'];
+    }
+
+    #[DataProvider('faqSourceUrls')]
+    public function testFaqCitationUrl(null|string $source, string $expected): void
+    {
+        $entry = TerkaFaqData::createFromStrapiResponse($this->faq('x', 'Otázka?', 'Odpověď.', null, null, $source));
+
+        self::assertSame($expected, AiContentExtractor::faqUrl($entry));
+    }
+
+    public function testFaqWithoutApiPermissionIsReportedAsUnavailable(): void
+    {
+        $extractor = $this->extractor(faqStatus: 403);
+
+        $this->expectException(AiSourceUnavailable::class);
+        $extractor->extractTerkaFaq();
+    }
 
     public function testEveryCalendarEventGetsItsOwnUrl(): void
     {
@@ -118,16 +186,25 @@ final class AiContentExtractorTest extends TestCase
      * @param list<array<string, mixed>> $events
      * @param list<array<string, mixed>> $uredniDeskaVisible
      * @param null|list<array<string, mixed>> $uredniDeskaAll
+     * @param list<array<string, mixed>> $faq
      */
-    private function extractor(array $events = [], array $uredniDeskaVisible = [], null|array $uredniDeskaAll = null): AiContentExtractor
+    private function extractor(array $events = [], array $uredniDeskaVisible = [], null|array $uredniDeskaAll = null, array $faq = [], int $faqStatus = 200): AiContentExtractor
     {
-        $httpClient = new MockHttpClient(function (string $method, string $url) use ($events, $uredniDeskaVisible, $uredniDeskaAll): MockResponse {
+        $httpClient = new MockHttpClient(function (string $method, string $url) use ($events, $uredniDeskaVisible, $uredniDeskaAll, $faq, $faqStatus): MockResponse {
             $path = (string) parse_url($url, PHP_URL_PATH);
             parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
             /** @var array<string, mixed> $filters */
             $filters = $query['filters'] ?? [];
 
+            if ($path === '/api/terka-faqs') {
+                $this->faqFilters[] = $filters;
+                if ($faqStatus !== 200) {
+                    return new MockResponse('{"error":{"status":403,"name":"ForbiddenError"}}', ['http_code' => $faqStatus]);
+                }
+            }
+
             $data = match ($path) {
+                '/api/terka-faqs' => $faq,
                 '/api/kalendar-akcis' => $events,
                 '/api/uredni-deskas' => $this->uredniDeskaResponse($filters, $uredniDeskaVisible, $uredniDeskaAll ?? $uredniDeskaVisible),
                 default => [],
@@ -174,6 +251,25 @@ final class AiContentExtractorTest extends TestCase
             'Video_youtube' => null,
             'Galerie' => null,
             'Dokumenty' => null,
+        ];
+    }
+
+    /**
+     * Strapi REST shape of a published "Terka – otázky a odpovědi" entry
+     *
+     * @return array{documentId: string, Otazka: string, Odpoved: string, Klicova_slova: null|string, Kategorie: null|string, Platnost_do: null|string, Zdroj_url: null|string, publishedAt: null|string}
+     */
+    private function faq(string $documentId, string $question, string $answer, null|string $keywords, null|string $validUntil, null|string $source): array
+    {
+        return [
+            'documentId' => $documentId,
+            'Otazka' => $question,
+            'Odpoved' => $answer,
+            'Klicova_slova' => $keywords,
+            'Kategorie' => 'Poplatky a platby',
+            'Platnost_do' => $validUntil,
+            'Zdroj_url' => $source,
+            'publishedAt' => '2026-11-20T09:00:00.000Z',
         ];
     }
 

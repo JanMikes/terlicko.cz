@@ -100,4 +100,42 @@ final class PrunePlanTest extends TestCase
 
         self::assertFalse(PrunePlan::create($existing, $seen, types: $types)->blocked);
     }
+
+    public function testExpiredFaqAnswersDoNotTripThePerTypeGuard(): void
+    {
+        // 20 web pages + 6 FAQ answers; 4 FAQ expire on the same day (67 % of FAQ, 15 % of all)
+        $existing = $this->existing(26);
+        $types = [];
+        foreach (array_keys($existing) as $i => $id) {
+            $types[$id] = $i < 6 ? 'faq' : 'webpage';
+        }
+        $seen = array_fill_keys(array_slice(array_values($existing), 4), true);
+
+        $plan = PrunePlan::create($existing, $seen, types: $types);
+
+        self::assertFalse($plan->blocked);
+        self::assertCount(4, $plan->toDelete);
+    }
+
+    public function testScopedPruneAlwaysAllowsAFewDeletions(): void
+    {
+        // The only FAQ answer was unpublished: 1 of 1 = 100 %, still fine
+        $plan = PrunePlan::createScoped($this->existing(1), [], guarded: false);
+        self::assertFalse($plan->blocked);
+        self::assertCount(1, $plan->toDelete);
+
+        // 5 expired notices out of 6 - within the free deletions even for a guarded type
+        self::assertFalse(PrunePlan::createScoped($this->existing(6), $this->seen(6, 6))->blocked);
+    }
+
+    public function testScopedPruneBlocksMassDeletionOfAGuardedType(): void
+    {
+        // Strapi answered with an empty / truncated listing for a type with 100 documents
+        self::assertTrue(PrunePlan::createScoped($this->existing(100), [])->blocked);
+        self::assertTrue(PrunePlan::createScoped($this->existing(100), $this->seen(1, 60))->blocked);
+        self::assertFalse(PrunePlan::createScoped($this->existing(100), $this->seen(1, 75))->blocked);
+
+        // The FAQ is curated and exempt: unpublishing many answers at once goes through
+        self::assertFalse(PrunePlan::createScoped($this->existing(10), [], guarded: false)->blocked);
+    }
 }

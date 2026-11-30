@@ -92,4 +92,24 @@ final class ContextBuilderTest extends TestCase
     {
         return ['chunk_id' => uniqid(), 'document_id' => md5($url), 'content' => $content, 'source_url' => $url, 'title' => $title, 'document_type' => $type, 'metadata' => null];
     }
+
+    public function testFaqAnswerIsLabelledAndCitedByItsPublicUrl(): void
+    {
+        $url = 'https://terlicko.cz/obecni-urad/poplatky#terka-faq-abc';
+        $chunk = $this->chunk($url, 'Kolik stojí poplatek za psa?', "Otázka: Kolik stojí poplatek za psa?\n\nOdpověď:\n300 Kč ročně.", 'faq');
+        $chunk['metadata'] = json_encode(['type' => 'faq', 'published_at' => '2026-11-20', 'valid_until' => null, 'event_date' => null, 'url' => $url, 'parent_title' => null], JSON_THROW_ON_ERROR);
+
+        $result = (new ContextBuilder())->buildContext([
+            $this->chunk('/doc.pdf', 'Vyhláška o poplatcích', 'pdf text', 'pdf'),
+            $chunk,
+        ]);
+
+        self::assertStringContainsString('[Zdroj 2: Kolik stojí poplatek za psa? | ověřená odpověď úřadu | zveřejněno 20. 11. 2026 | ' . $url . ']', $result['context']);
+
+        // Shown first among the sources (like web pages), still cited as [[2]]
+        $api = (new CitationFormatter())->formatForApi($result['sources']);
+        self::assertSame($url, $api['initial'][0]['url']);
+        self::assertSame('faq', $api['initial'][0]['type']);
+        self::assertSame(2, $api['initial'][0]['index']);
+    }
 }
