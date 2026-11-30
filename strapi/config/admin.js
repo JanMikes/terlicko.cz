@@ -6,7 +6,9 @@ const required = (env, name, devFallback) => {
   if (value) {
     return value;
   }
-  if (env('NODE_ENV') === 'production') {
+  // `npm run build` (admin panel, Docker build) loads this config without runtime secrets
+  const isBuild = process.env.npm_lifecycle_event === 'build';
+  if (env('NODE_ENV') === 'production' && !isBuild) {
     throw new Error(`${name} must be set in production`);
   }
   return devFallback;
