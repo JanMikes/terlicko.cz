@@ -17,6 +17,8 @@ use Terlicko\Web\Services\Ai\ContextBuilder;
 use Terlicko\Web\Services\Ai\ModelProfile;
 use Terlicko\Web\Services\Ai\OpenAiChatService;
 use Terlicko\Web\Services\Ai\VectorSearchService;
+use Terlicko\Web\Services\PrometheusTextfileWriter;
+use Terlicko\Web\Value\Ai\EvalMetrics;
 
 /**
  * Offline quality evaluation of the chatbot. READ-ONLY: writes nothing to the database.
@@ -27,6 +29,12 @@ use Terlicko\Web\Services\Ai\VectorSearchService;
  *
  * Input JSON: [{"id": "q1", "question": "…", "history": [{"role": "user|assistant", "content": "…"}]}]
  * Questions are citizens' messages: keep input and output files OUT of the repository.
+ *
+ * Without --model the configured chat model (AI_CHAT_MODEL / AI_CHAT_REASONING_EFFORT) is evaluated.
+ * --metrics-file (needs --judge) writes a Prometheus textfile-collector file for the weekly
+ * monitoring run; metric definitions are in EvalMetrics. The file is written ONLY when the run
+ * completed with a usable share of graded answers (see --max-error-ratio): a crashed or broken
+ * run leaves the previous file, so terlicko_ai_eval_last_success_timestamp_seconds goes stale.
  */
 #[AsCommand(name: 'ai:eval', description: 'Compare chat models on a question set (read-only)')]
 final class AiEvalCommand extends Command
@@ -44,6 +52,7 @@ Given the conversation HISTORY, the QUESTION, the CONTEXT and the ANSWER, return
   "correct": 0|1|2,                        // 2 = fully answers the question correctly, 1 = partially, 0 = wrong or no answer
   "contextual": 0|1|2,                     // 2 = correctly uses HISTORY for follow-ups (or no history needed), 0 = ignores/misreads it
   "language": 0|1|2,                       // 2 = fluent correct Czech, 0 = garbled/broken words
+  "clarifying": true|false,                // is the answer only a clarifying question back to the user?
   "errors": ["short description of each factual or language error"]
 }
 Be strict. Output JSON only.
@@ -55,6 +64,9 @@ PROMPT;
         private readonly OpenAiChatService $chatService,
         #[Autowire(service: 'openai.client')]
         private readonly HttpClientInterface $openaiClient,
+        #[Autowire(service: 'ai.model.chat')]
+        private readonly ModelProfile $chatModel,
+        private readonly PrometheusTextfileWriter $textfileWriter,
     ) {
         parent::__construct();
     }
@@ -64,14 +76,17 @@ PROMPT;
         $this
             ->addArgument('questions', InputArgument::REQUIRED, 'Path to questions JSON')
             ->addArgument('output', InputArgument::REQUIRED, 'Path to output JSONL')
-            ->addOption('model', 'm', InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Model to evaluate, "name" or "name@effort" (repeatable)', [])
+            ->addOption('model', 'm', InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Model to evaluate, "name" or "name@effort" (repeatable); default: the configured chat model', [])
             ->addOption('judge', 'j', InputOption::VALUE_REQUIRED, 'Judge model "name@effort"; omit to skip grading')
-            ->addOption('limit', 'l', InputOption::VALUE_REQUIRED, 'Only the first N questions');
+            ->addOption('limit', 'l', InputOption::VALUE_REQUIRED, 'Only the first N questions')
+            ->addOption('metrics-file', null, InputOption::VALUE_REQUIRED, 'Write Prometheus textfile metrics here when the run completes (needs --judge)')
+            ->addOption('max-error-ratio', null, InputOption::VALUE_REQUIRED, 'Fail without writing metrics when a model has more failed questions than this share', '0.2');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $io = new SymfonyStyle($input, $output);
+        $startedAt = microtime(true);
 
         $questionsPath = $input->getArgument('questions');
         $outputPath = $input->getArgument('output');
@@ -86,14 +101,32 @@ PROMPT;
 
         /** @var list<string> $modelSpecs */
         $modelSpecs = $input->getOption('model');
-        if ($modelSpecs === []) {
-            $io->error('Give at least one --model');
+        $models = $modelSpecs === [] ? [$this->chatModel] : array_map(self::profile(...), $modelSpecs);
+        $judgeSpec = $input->getOption('judge');
+        $judge = \is_string($judgeSpec) ? self::profile($judgeSpec) : null;
+
+        $metricsFile = $input->getOption('metrics-file');
+        $metricsFile = \is_string($metricsFile) && $metricsFile !== '' ? $metricsFile : null;
+        $maxErrorRatio = $input->getOption('max-error-ratio');
+        if ($metricsFile !== null && $judge === null) {
+            $io->error('--metrics-file needs --judge (the metrics are computed from the judge verdicts)');
 
             return Command::INVALID;
         }
-        $models = array_map(self::profile(...), $modelSpecs);
-        $judgeSpec = $input->getOption('judge');
-        $judge = \is_string($judgeSpec) ? self::profile($judgeSpec) : null;
+        if (!is_numeric($maxErrorRatio) || (float) $maxErrorRatio < 0 || (float) $maxErrorRatio > 1) {
+            $io->error('--max-error-ratio must be a number between 0 and 1');
+
+            return Command::INVALID;
+        }
+        $maxErrorRatio = (float) $maxErrorRatio;
+        if ($questions === []) {
+            $io->error('The question set is empty');
+
+            return Command::INVALID;
+        }
+
+        /** @var array<string, list<array<mixed>>> $rowsByModel */
+        $rowsByModel = [];
 
         $out = fopen($outputPath, 'w');
         \assert($out !== false);
@@ -103,11 +136,23 @@ PROMPT;
             $history = $q['history'] ?? [];
 
             $retrievalStart = microtime(true);
-            // Same retrieval call as SendMessageController (history rewrite + dual-query search)
-            $search = $this->vectorSearchService->searchForChat($q['question'], $history, 20);
-            /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null}> $results */
-            $results = $search['results'];
-            $context = $this->contextBuilder->buildContext($results);
+            try {
+                // Same retrieval call as SendMessageController (history rewrite + dual-query search)
+                $search = $this->vectorSearchService->searchForChat($q['question'], $history, 20);
+                /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null}> $results */
+                $results = $search['results'];
+                $context = $this->contextBuilder->buildContext($results);
+            } catch (\Throwable $e) {
+                // One failed search must not abort the whole run: it counts as an error for every model
+                foreach ($models as $model) {
+                    $row = ['id' => $q['id'], 'question' => $q['question'], 'model' => $model->label(), 'error' => 'retrieval: ' . $e->getMessage()];
+                    fwrite($out, json_encode($row, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n");
+                    $rowsByModel[$model->label()][] = $row;
+                    $io->progressAdvance();
+                }
+
+                continue;
+            }
             $retrievalMs = (int) ((microtime(true) - $retrievalStart) * 1000);
 
             $messages = [...$history, ['role' => 'user', 'content' => $q['question']]];
@@ -140,6 +185,7 @@ PROMPT;
                 }
 
                 fwrite($out, json_encode($row, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n");
+                $rowsByModel[$model->label()][] = $row;
                 $io->progressAdvance();
             }
         }
@@ -148,7 +194,58 @@ PROMPT;
 
         $io->success("Written to $outputPath");
 
+        if ($judge === null) {
+            return Command::SUCCESS;
+        }
+
+        $metrics = [];
+        foreach ($rowsByModel as $label => $rows) {
+            $metrics[] = EvalMetrics::fromRows($label, $rows);
+        }
+        $this->printSummary($io, $metrics);
+
+        $failed = array_filter($metrics, static fn (EvalMetrics $m): bool => $m->judged === 0 || $m->errorRatio() > $maxErrorRatio);
+        if ($failed !== []) {
+            $io->error(sprintf(
+                'Too many failed questions (%s) - over --max-error-ratio %s or nothing graded. %s',
+                implode(', ', array_map(static fn (EvalMetrics $m): string => "{$m->model}: {$m->errors}/{$m->questions}", $failed)),
+                $maxErrorRatio,
+                $metricsFile !== null ? 'Metrics NOT written.' : '',
+            ));
+
+            return Command::FAILURE;
+        }
+
+        if ($metricsFile !== null) {
+            $finishedAt = time();
+            $this->textfileWriter->write($metricsFile, EvalMetrics::renderPrometheus($metrics, $finishedAt, round(microtime(true) - $startedAt, 3)));
+            $io->success("Metrics written to $metricsFile");
+        }
+
         return Command::SUCCESS;
+    }
+
+    /**
+     * @param list<EvalMetrics> $metrics
+     */
+    private function printSummary(SymfonyStyle $io, array $metrics): void
+    {
+        $pct = static fn (float $v): string => is_nan($v) ? 'n/a' : sprintf('%.1f %%', $v * 100);
+
+        $io->table(
+            ['Model', 'Questions', 'Errors', 'Graded', 'Answerable', 'Answer quality', 'Unsupported answers', 'Grounded', 'Refused when answerable'],
+            array_map(static fn (EvalMetrics $m): array => [
+                $m->model,
+                $m->questions,
+                $m->errors,
+                $m->judged,
+                $m->answerable,
+                $pct($m->answerQuality),
+                $pct($m->unsupportedAnswerRatio),
+                $pct($m->groundedRatio),
+                $pct($m->refusalWhenAnswerableRatio),
+            ], $metrics),
+        );
     }
 
     /**
