@@ -25,6 +25,9 @@ This starts all services:
 - Strapi CMS: http://localhost:1337
 - Adminer (DB admin): http://localhost:8000
 
+Host ports are overridable when another project already holds them (worktrees, parallel stacks):
+`FRONTEND_PORT=18080 STRAPI_PORT=11337 DATABASE_PORT=15432 REDIS_PORT=16379 ADMINER_PORT=18000 docker compose up -d`
+
 ### Key Directories
 
 **Frontend (Symfony)**:
