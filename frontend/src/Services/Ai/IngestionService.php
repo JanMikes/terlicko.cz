@@ -11,9 +11,24 @@ use Terlicko\Web\Entity\AiDocument;
 use Terlicko\Web\Entity\AiEmbedding;
 use Terlicko\Web\Repository\AiDocumentRepository;
 use Terlicko\Web\Value\Ai\AiContentItem;
+use Terlicko\Web\Value\Ai\AiDocumentMetadata;
+use Terlicko\Web\Value\Ai\PrunePlan;
 
+/**
+ * @phpstan-type IngestResult array{status: 'created'|'updated'|'unchanged'|'inaccessible'|'no_text'|'skipped', message: string, chunks_created: int}
+ */
 readonly final class IngestionService
 {
+    /**
+     * Part of every content hash. Bump it whenever the way documents are turned into
+     * chunks/embeddings changes, so the next (incremental) run re-processes everything once.
+     *
+     * 2: per-chunk "Dokument:" header, metadata JSON, heading-aware chunking, PDF line breaks
+     */
+    public const string INGESTION_VERSION = '2';
+
+    private const int TITLE_MAX_LENGTH = 500;
+
     public function __construct(
         private EntityManagerInterface $entityManager,
         private AiDocumentRepository $documentRepository,
@@ -24,6 +39,272 @@ readonly final class IngestionService
         private DocumentHasher $documentHasher,
         private HttpClientInterface $httpClient,
     ) {
+    }
+
+    /**
+     * @return IngestResult
+     */
+    public function ingestPdfDocument(string $sourceUrl, string $title, AiDocumentMetadata $metadata, bool $force = false): array
+    {
+        // Internal URL for downloading PDF content within Docker network
+        $downloadUrl = $this->internalUrl($sourceUrl);
+
+        if (!$this->isFileAccessible($downloadUrl)) {
+            return $this->result('inaccessible', 'File not accessible');
+        }
+
+        $title = $this->truncateTitle($title);
+        $fileHash = $this->documentHasher->hashUrl($downloadUrl);
+        $contentHash = $this->contentHash($fileHash, $title, $metadata);
+        $existingDocument = $this->documentRepository->findBySourceUrl($sourceUrl);
+
+        if (!$force && $existingDocument !== null && $existingDocument->getContentHash() === $contentHash) {
+            return $this->result('unchanged', 'Document unchanged');
+        }
+
+        $pdfData = $this->pdfParser->extractText($downloadUrl);
+        $text = $this->pdfParser->cleanText($pdfData['text']);
+
+        return $this->storeDocument($existingDocument, $sourceUrl, $title, 'pdf', $metadata, $contentHash, $text);
+    }
+
+    /**
+     * Ingest an image document using OCR
+     *
+     * @return IngestResult
+     */
+    public function ingestImageDocument(string $sourceUrl, string $title, AiDocumentMetadata $metadata, bool $force = false): array
+    {
+        $downloadUrl = $this->internalUrl($sourceUrl);
+        if (!$this->isFileAccessible($downloadUrl)) {
+            return $this->result('inaccessible', 'File not accessible (internal)');
+        }
+
+        // Also check public URL that OpenAI will use for OCR
+        if (!$this->isFileAccessible($sourceUrl)) {
+            return $this->result('inaccessible', 'File not accessible (public URL)');
+        }
+
+        $title = $this->truncateTitle($title);
+        $existingDocument = $this->documentRepository->findBySourceUrl($sourceUrl);
+
+        // Skip permanently failed images (unless forcing)
+        if (!$force && $existingDocument !== null && str_starts_with($existingDocument->getContentHash(), 'failed:')) {
+            return $this->result('skipped', 'Previously failed image');
+        }
+
+        $fileHash = $this->documentHasher->hashUrl($downloadUrl);
+
+        // Images without text: hash depends only on the file, so a version bump or a new title
+        // does not trigger another (paid) OCR call. The legacy hash was the plain file hash.
+        $noTextHash = $this->documentHasher->hashContent('no_text:' . $fileHash);
+        if (
+            !$force
+            && $existingDocument !== null
+            && $existingDocument->getChunks()->isEmpty()
+            && in_array($existingDocument->getContentHash(), [$noTextHash, $fileHash], true)
+        ) {
+            $existingDocument->updateContentHash($noTextHash);
+            $existingDocument->updateDetails($title, $metadata->toJson());
+            $this->entityManager->flush();
+            $this->entityManager->clear();
+
+            return $this->result('unchanged', 'No text in image (unchanged)');
+        }
+
+        $contentHash = $this->contentHash($fileHash, $title, $metadata);
+        if (!$force && $existingDocument !== null && $existingDocument->getContentHash() === $contentHash) {
+            return $this->result('unchanged', 'Document unchanged');
+        }
+
+        // Extract text from image using OCR (use public URL for OpenAI Vision)
+        $ocrResult = $this->imageOcrService->extractText($sourceUrl);
+        $extractedText = trim($ocrResult['text']);
+
+        if ($extractedText === '') {
+            // Keep an empty document to prevent re-processing
+            $this->storeDocument($existingDocument, $sourceUrl, $title, 'image', $metadata, $noTextHash, '');
+
+            return $this->result('no_text', 'No text found in image');
+        }
+
+        return $this->storeDocument($existingDocument, $sourceUrl, $title, 'image', $metadata, $contentHash, $extractedText);
+    }
+
+    /**
+     * Ingest a Strapi content item (article, notice, event, section page)
+     *
+     * @return IngestResult
+     */
+    public function ingestContentItem(AiContentItem $item, bool $force = false): array
+    {
+        $title = $this->truncateTitle($item->title);
+        $content = $this->stripMarkdown($item->normalizedText);
+        $contentHash = $this->contentHash($content, $title, $item->metadata);
+        $existingDocument = $this->documentRepository->findBySourceUrl($item->url());
+
+        if (!$force && $existingDocument !== null && $existingDocument->getContentHash() === $contentHash) {
+            return $this->result('unchanged', 'Document unchanged');
+        }
+
+        return $this->storeDocument($existingDocument, $item->url(), $title, 'webpage', $item->metadata, $contentHash, $content);
+    }
+
+    /**
+     * Record a failed image ingestion to prevent retrying on subsequent runs
+     */
+    public function recordFailedImage(string $sourceUrl, string $title, AiDocumentMetadata $metadata, string $errorMessage): void
+    {
+        if ($this->documentRepository->findBySourceUrl($sourceUrl) !== null) {
+            return;
+        }
+
+        $this->entityManager->persist(new AiDocument(
+            sourceUrl: $sourceUrl,
+            title: $this->truncateTitle($title),
+            type: 'image',
+            contentHash: 'failed:' . md5($errorMessage),
+            metadata: $metadata->toJson(),
+        ));
+        $this->entityManager->flush();
+        $this->entityManager->clear();
+    }
+
+    /**
+     * Delete documents whose source URL was not seen in a complete ingest run.
+     *
+     * @param array<string, true> $seenUrls
+     */
+    public function prune(array $seenUrls, bool $force = false, bool $dryRun = false): PrunePlan
+    {
+        $plan = PrunePlan::create($this->documentRepository->findAllSourceUrls(), $seenUrls, $force);
+
+        if (!$plan->blocked && !$dryRun) {
+            $this->documentRepository->deleteByIds(array_keys($plan->toDelete));
+        }
+
+        return $plan;
+    }
+
+    /**
+     * Text actually embedded for a chunk: document header + chunk text.
+     */
+    public static function embeddingText(string $header, string $chunkText): string
+    {
+        return $header . "\n\n" . $chunkText;
+    }
+
+    /**
+     * Replace the document's chunks. All embeddings are generated first, so a failing
+     * API call leaves the stored document (and its old hash) untouched for a retry.
+     *
+     * @return IngestResult
+     */
+    private function storeDocument(
+        null|AiDocument $document,
+        string $sourceUrl,
+        string $title,
+        string $type,
+        AiDocumentMetadata $metadata,
+        string $contentHash,
+        string $text,
+    ): array {
+        $header = $metadata->chunkHeader($title);
+        $chunks = $text === '' ? [] : $this->textChunker->chunkText($text, $this->textChunker->estimateTokens($header) + 2);
+
+        $embedded = [];
+        foreach ($chunks as $chunkData) {
+            $chunkText = self::embeddingText($header, $chunkData['text']);
+            $embedded[] = [$chunkData['index'], $chunkText, $this->embeddingService->generateEmbedding($chunkText)];
+        }
+
+        $isNew = $document === null;
+
+        try {
+            if ($document === null) {
+                $document = new AiDocument(
+                    sourceUrl: $sourceUrl,
+                    title: $title,
+                    type: $type,
+                    contentHash: $contentHash,
+                    metadata: $metadata->toJson(),
+                );
+                $this->entityManager->persist($document);
+            } else {
+                foreach ($document->getChunks()->toArray() as $chunk) {
+                    $document->getChunks()->removeElement($chunk);
+                    $this->entityManager->remove($chunk);
+                }
+                $this->entityManager->flush();
+
+                $document->updateContentHash($contentHash);
+                $document->updateDetails($title, $metadata->toJson());
+            }
+
+            foreach ($embedded as $i => [$chunkIndex, $chunkText, $embeddingData]) {
+                $chunk = new AiChunk(
+                    document: $document,
+                    content: $chunkText,
+                    chunkIndex: $chunkIndex,
+                    tokenCount: $this->textChunker->estimateTokens($chunkText),
+                    metadata: null,
+                );
+                $this->entityManager->persist($chunk);
+                $document->addChunk($chunk);
+
+                $embedding = new AiEmbedding(
+                    chunk: $chunk,
+                    vectorArray: $embeddingData['embedding'],
+                    model: $embeddingData['model'],
+                    dimensions: $embeddingData['dimensions'],
+                );
+                $this->entityManager->persist($embedding);
+                $chunk->setEmbedding($embedding);
+
+                // Flush every 10 chunks to avoid memory issues
+                if (($i + 1) % 10 === 0) {
+                    $this->entityManager->flush();
+                }
+            }
+
+            $this->entityManager->flush();
+        } finally {
+            // Free memory, and never leave half-written entities for the next document's flush
+            $this->entityManager->clear();
+        }
+
+        $chunksCreated = count($embedded);
+
+        return $this->result($isNew ? 'created' : 'updated', sprintf('Processed %d chunks', $chunksCreated), $chunksCreated);
+    }
+
+    private function contentHash(string $content, string $title, AiDocumentMetadata $metadata): string
+    {
+        return $this->documentHasher->hashContent(implode("\n", [
+            self::INGESTION_VERSION,
+            $title,
+            $metadata->toJson(),
+            $content,
+        ]));
+    }
+
+    /**
+     * @param 'created'|'updated'|'unchanged'|'inaccessible'|'no_text'|'skipped' $status
+     * @return IngestResult
+     */
+    private function result(string $status, string $message, int $chunksCreated = 0): array
+    {
+        return ['status' => $status, 'message' => $message, 'chunks_created' => $chunksCreated];
+    }
+
+    private function truncateTitle(string $title): string
+    {
+        return mb_substr(trim($title), 0, self::TITLE_MAX_LENGTH);
+    }
+
+    private function internalUrl(string $publicUrl): string
+    {
+        return str_replace(AiContentExtractor::PUBLIC_BASE_URL, 'http://frontend:80', $publicUrl);
     }
 
     /**
@@ -43,440 +324,27 @@ readonly final class IngestionService
     }
 
     /**
-     * Ingest a PDF document
-     *
-     * @param array{source_url: string, title: string, size_bytes: int, published_at: string} $fileData
-     * @param bool $force Force re-ingestion even if document is unchanged
-     * @return array{status: string, message: string, chunks_created: int}
-     */
-    public function ingestPdfDocument(array $fileData, bool $force = false): array
-    {
-        $sourceUrl = $fileData['source_url'];
-        // Internal URL for downloading PDF content within Docker network
-        $downloadUrl = str_replace('https://terlicko.cz', 'http://frontend:80', $sourceUrl);
-        $title = $fileData['title'];
-
-        // Check if file is accessible before processing
-        if (!$this->isFileAccessible($downloadUrl)) {
-            return [
-                'status' => 'skipped',
-                'message' => 'File not accessible',
-                'chunks_created' => 0,
-            ];
-        }
-
-        // Calculate content hash using internal URL for download
-        $contentHash = $this->documentHasher->hashUrl($downloadUrl);
-
-        // Check if document exists and hasn't changed (skip if not forcing)
-        $existingDocument = $this->documentRepository->findBySourceUrl($sourceUrl);
-
-        if (!$force && $existingDocument && $existingDocument->getContentHash() === $contentHash) {
-            return [
-                'status' => 'skipped',
-                'message' => 'Document unchanged',
-                'chunks_created' => 0,
-            ];
-        }
-
-        // Parse PDF using internal Docker URL
-        $pdfData = $this->pdfParser->extractText($downloadUrl);
-        $cleanedText = $this->pdfParser->cleanText($pdfData['text']);
-
-        // If document exists but changed, remove old chunks
-        if ($existingDocument) {
-            foreach ($existingDocument->getChunks() as $chunk) {
-                $this->entityManager->remove($chunk);
-            }
-            $this->entityManager->flush();
-
-            $existingDocument->updateContentHash($contentHash);
-            $document = $existingDocument;
-        } else {
-            // Create new document
-            $document = new AiDocument(
-                sourceUrl: $sourceUrl,
-                title: $title,
-                type: 'pdf',
-                contentHash: $contentHash,
-                metadata: json_encode([
-                    'pages' => $pdfData['pages'],
-                    'size' => $fileData['size_bytes'],
-                    'pdf_metadata' => $pdfData['metadata'],
-                ], JSON_THROW_ON_ERROR),
-            );
-            $this->entityManager->persist($document);
-        }
-
-        // Chunk the text
-        $chunks = $this->textChunker->chunkText($cleanedText);
-
-        // Create chunks and embeddings
-        $chunksCreated = 0;
-        foreach ($chunks as $chunkData) {
-            // Create chunk entity
-            $text = $chunkData['text'];
-            $chunk = new AiChunk(
-                document: $document,
-                content: $text,
-                chunkIndex: $chunkData['index'],
-                tokenCount: $chunkData['token_count'],
-                metadata: null,
-            );
-            $this->entityManager->persist($chunk);
-            $document->addChunk($chunk);
-
-            // Generate embedding
-            $embeddingData = $this->embeddingService->generateEmbedding($text);
-
-            // Create embedding entity
-            $embedding = new AiEmbedding(
-                chunk: $chunk,
-                vectorArray: $embeddingData['embedding'],
-                model: $embeddingData['model'],
-                dimensions: $embeddingData['dimensions'],
-            );
-            $this->entityManager->persist($embedding);
-            $chunk->setEmbedding($embedding);
-
-            $chunksCreated++;
-
-            // Flush every 10 chunks to avoid memory issues
-            if ($chunksCreated % 10 === 0) {
-                $this->entityManager->flush();
-            }
-        }
-
-        // Final flush
-        $this->entityManager->flush();
-
-        // Clear entity manager to free memory after processing document
-        $this->entityManager->clear();
-
-        return [
-            'status' => $existingDocument ? 'updated' : 'created',
-            'message' => sprintf('Processed %d chunks', $chunksCreated),
-            'chunks_created' => $chunksCreated,
-        ];
-    }
-
-    /**
-     * Ingest an image document using OCR
-     *
-     * @param array{source_url: string, title: string, size_bytes: int, published_at: string, ext: string} $fileData
-     * @param bool $force Force re-ingestion even if document is unchanged
-     * @return array{status: string, message: string, chunks_created: int}
-     */
-    public function ingestImageDocument(array $fileData, bool $force = false): array
-    {
-        $sourceUrl = $fileData['source_url'];
-        $title = $fileData['title'];
-
-        // Check if file is accessible before processing (internal URL for hashing)
-        $downloadUrl = str_replace('https://terlicko.cz', 'http://frontend:80', $sourceUrl);
-        if (!$this->isFileAccessible($downloadUrl)) {
-            return [
-                'status' => 'skipped',
-                'message' => 'File not accessible (internal)',
-                'chunks_created' => 0,
-            ];
-        }
-
-        // Also check public URL that OpenAI will use for OCR
-        if (!$this->isFileAccessible($sourceUrl)) {
-            return [
-                'status' => 'skipped',
-                'message' => 'File not accessible (public URL)',
-                'chunks_created' => 0,
-            ];
-        }
-
-        // Check if document exists and hasn't changed (skip if not forcing)
-        $existingDocument = $this->documentRepository->findBySourceUrl($sourceUrl);
-
-        // Skip permanently failed images (unless forcing)
-        if (!$force && $existingDocument && str_starts_with($existingDocument->getContentHash(), 'failed:')) {
-            return [
-                'status' => 'skipped',
-                'message' => 'Previously failed image',
-                'chunks_created' => 0,
-            ];
-        }
-
-        // Calculate content hash using file URL (image content hash)
-        $contentHash = $this->documentHasher->hashUrl($downloadUrl);
-
-        if (!$force && $existingDocument && $existingDocument->getContentHash() === $contentHash) {
-            return [
-                'status' => 'skipped',
-                'message' => 'Document unchanged',
-                'chunks_created' => 0,
-            ];
-        }
-
-        // Extract text from image using OCR (use public URL for OpenAI Vision)
-        $ocrResult = $this->imageOcrService->extractText($sourceUrl);
-        $extractedText = trim($ocrResult['text']);
-
-        // If no text was extracted, still create/update document to prevent re-processing
-        if ($extractedText === '') {
-            if ($existingDocument) {
-                $existingDocument->updateContentHash($contentHash);
-            } else {
-                $document = new AiDocument(
-                    sourceUrl: $sourceUrl,
-                    title: $title,
-                    type: 'image',
-                    contentHash: $contentHash,
-                    metadata: json_encode([
-                        'size' => $fileData['size_bytes'],
-                        'extension' => $fileData['ext'],
-                        'ocr_result' => 'no_text',
-                    ], JSON_THROW_ON_ERROR),
-                );
-                $this->entityManager->persist($document);
-            }
-            $this->entityManager->flush();
-            $this->entityManager->clear();
-
-            return [
-                'status' => 'skipped',
-                'message' => 'No text found in image',
-                'chunks_created' => 0,
-            ];
-        }
-
-        // If document exists but changed, remove old chunks
-        if ($existingDocument) {
-            foreach ($existingDocument->getChunks() as $chunk) {
-                $this->entityManager->remove($chunk);
-            }
-            $this->entityManager->flush();
-
-            $existingDocument->updateContentHash($contentHash);
-            $document = $existingDocument;
-        } else {
-            // Create new document
-            $document = new AiDocument(
-                sourceUrl: $sourceUrl,
-                title: $title,
-                type: 'image',
-                contentHash: $contentHash,
-                metadata: json_encode([
-                    'size' => $fileData['size_bytes'],
-                    'extension' => $fileData['ext'],
-                    'ocr_model' => $ocrResult['model'],
-                    'ocr_tokens' => $ocrResult['tokens'],
-                ], JSON_THROW_ON_ERROR),
-            );
-            $this->entityManager->persist($document);
-        }
-
-        // Chunk the text
-        $chunks = $this->textChunker->chunkText($extractedText);
-
-        // Create chunks and embeddings
-        $chunksCreated = 0;
-        foreach ($chunks as $chunkData) {
-            // Create chunk entity
-            $text = $chunkData['text'];
-            $chunk = new AiChunk(
-                document: $document,
-                content: $text,
-                chunkIndex: $chunkData['index'],
-                tokenCount: $chunkData['token_count'],
-                metadata: null,
-            );
-            $this->entityManager->persist($chunk);
-            $document->addChunk($chunk);
-
-            // Generate embedding
-            $embeddingData = $this->embeddingService->generateEmbedding($text);
-
-            // Create embedding entity
-            $embedding = new AiEmbedding(
-                chunk: $chunk,
-                vectorArray: $embeddingData['embedding'],
-                model: $embeddingData['model'],
-                dimensions: $embeddingData['dimensions'],
-            );
-            $this->entityManager->persist($embedding);
-            $chunk->setEmbedding($embedding);
-
-            $chunksCreated++;
-
-            // Flush every 10 chunks to avoid memory issues
-            if ($chunksCreated % 10 === 0) {
-                $this->entityManager->flush();
-            }
-        }
-
-        // Final flush
-        $this->entityManager->flush();
-
-        // Clear entity manager to free memory after processing document
-        $this->entityManager->clear();
-
-        return [
-            'status' => $existingDocument ? 'updated' : 'created',
-            'message' => sprintf('Processed %d chunks', $chunksCreated),
-            'chunks_created' => $chunksCreated,
-        ];
-    }
-
-    /**
-     * Ingest a webpage/content
-     *
-     * @param array{url: string, title: string, content: array{format: string, normalized_text: string}} $pageData
-     * @param bool $force Force re-ingestion even if document is unchanged
-     * @return array{status: string, message: string, chunks_created: int}
-     */
-    public function ingestWebpage(array $pageData, bool $force = false): array
-    {
-        $sourceUrl = $pageData['url'];
-        $title = $pageData['title'];
-        $rawContent = $pageData['content']['normalized_text'];
-
-        // Prepend title to content for better embedding context
-        // Strip markdown formatting for cleaner embeddings
-        $content = $this->prepareWebpageContentForEmbedding($title, $rawContent);
-
-        // Calculate content hash
-        $contentHash = $this->documentHasher->hashContent($content);
-
-        // Check if document exists and hasn't changed (skip if not forcing)
-        $existingDocument = $this->documentRepository->findBySourceUrl($sourceUrl);
-
-        if (!$force && $existingDocument && $existingDocument->getContentHash() === $contentHash) {
-            return [
-                'status' => 'skipped',
-                'message' => 'Document unchanged',
-                'chunks_created' => 0,
-            ];
-        }
-
-        // If document exists but changed, remove old chunks
-        if ($existingDocument) {
-            foreach ($existingDocument->getChunks() as $chunk) {
-                $this->entityManager->remove($chunk);
-            }
-            $this->entityManager->flush();
-
-            $existingDocument->updateContentHash($contentHash);
-            $document = $existingDocument;
-        } else {
-            // Create new document
-            $document = new AiDocument(
-                sourceUrl: $sourceUrl,
-                title: $title,
-                type: 'webpage',
-                contentHash: $contentHash,
-                metadata: null,
-            );
-            $this->entityManager->persist($document);
-        }
-
-        // Chunk the text
-        $chunks = $this->textChunker->chunkText($content);
-
-        // Create chunks and embeddings
-        $chunksCreated = 0;
-        foreach ($chunks as $chunkData) {
-            // Create chunk entity
-            $chunk = new AiChunk(
-                document: $document,
-                content: $chunkData['text'],
-                chunkIndex: $chunkData['index'],
-                tokenCount: $chunkData['token_count'],
-                metadata: null,
-            );
-            $this->entityManager->persist($chunk);
-            $document->addChunk($chunk);
-
-            // Generate embedding
-            $embeddingData = $this->embeddingService->generateEmbedding($chunkData['text']);
-
-            // Create embedding entity
-            $embedding = new AiEmbedding(
-                chunk: $chunk,
-                vectorArray: $embeddingData['embedding'],
-                model: $embeddingData['model'],
-                dimensions: $embeddingData['dimensions'],
-            );
-            $this->entityManager->persist($embedding);
-            $chunk->setEmbedding($embedding);
-
-            $chunksCreated++;
-
-            // Flush every 10 chunks to avoid memory issues
-            if ($chunksCreated % 10 === 0) {
-                $this->entityManager->flush();
-            }
-        }
-
-        // Final flush
-        $this->entityManager->flush();
-
-        // Clear entity manager to free memory after processing document
-        $this->entityManager->clear();
-
-        return [
-            'status' => $existingDocument ? 'updated' : 'created',
-            'message' => sprintf('Processed %d chunks', $chunksCreated),
-            'chunks_created' => $chunksCreated,
-        ];
-    }
-
-    /**
-     * Ingest an AiContentItem directly
-     *
-     * @param bool $force Force re-ingestion even if document is unchanged
-     * @return array{status: string, message: string, chunks_created: int}
-     */
-    public function ingestContentItem(AiContentItem $item, bool $force = false): array
-    {
-        return $this->ingestWebpage([
-            'url' => $item->url,
-            'title' => $item->title,
-            'content' => [
-                'format' => 'text',
-                'normalized_text' => $item->normalizedText,
-            ],
-        ], $force);
-    }
-
-    /**
-     * Prepare webpage content for embedding by:
-     * 1. Prepending the title for context
-     * 2. Stripping markdown formatting for cleaner embeddings
-     */
-    private function prepareWebpageContentForEmbedding(string $title, string $content): string
-    {
-        // Strip markdown formatting
-        $cleanContent = $this->stripMarkdown($content);
-
-        // Prepend title for better semantic context
-        // This helps embeddings understand what the content is about
-        return "Stránka: {$title}\n\n{$cleanContent}";
-    }
-
-    /**
-     * Strip markdown formatting from text to create cleaner embeddings
-     * Converts structured content into natural prose for better semantic search
+     * Strip markdown formatting from text to create cleaner embeddings.
+     * Links are kept as markdown so URLs of attachments stay in the indexed text.
      */
     private function stripMarkdown(string $text): string
     {
+        // Protect links from the emphasis/underscore rules below (file names contain "_")
+        $links = [];
+        $text = preg_replace_callback('/!?\[([^\]]*)\]\(([^)\s]+)\)/', static function (array $m) use (&$links): string {
+            if (str_starts_with($m[0], '!')) {
+                return $m[1]; // image -> alt text
+            }
+            $links[] = sprintf('[%s](%s)', $m[1], $m[2]);
+
+            return "\u{E000}" . (count($links) - 1) . "\u{E001}";
+        }, $text) ?? $text;
+
         // Remove code blocks (```code```)
         $text = preg_replace('/```[\s\S]*?```/', '', $text) ?? $text;
 
         // Remove inline code (`code` -> code)
         $text = preg_replace('/`([^`]+)`/', '$1', $text) ?? $text;
-
-        // Remove images ![alt](url)
-        $text = preg_replace('/!\[([^\]]*)\]\([^)]+\)/', '$1', $text) ?? $text;
-
-        // Convert links [text](url) -> text
-        $text = preg_replace('/\[([^\]]+)\]\([^)]+\)/', '$1', $text) ?? $text;
 
         // Remove reference-style links [text][ref]
         $text = preg_replace('/\[([^\]]+)\]\[[^\]]*\]/', '$1', $text) ?? $text;
@@ -513,64 +381,16 @@ readonly final class IngestionService
         // Remove HTML tags if any
         $text = strip_tags($text);
 
-        // Clean up field-value patterns for better readability
-        // "**Funkce:** Starosta" is already handled by bold removal
-        // Keep "Label: Value" format as it reads naturally
+        // Restore links
+        $text = preg_replace_callback('/\x{E000}(\d+)\x{E001}/u', static fn (array $m): string => $links[(int) $m[1]] ?? '', $text) ?? $text;
 
         // Normalize multiple spaces
         $text = preg_replace('/[ \t]+/', ' ', $text) ?? $text;
 
-        // Normalize multiple newlines (keep paragraph structure with single blank lines)
+        // Trim each line, keep paragraph structure with single blank lines
+        $text = preg_replace('/^ +| +$/m', '', $text) ?? $text;
         $text = preg_replace('/\n{3,}/', "\n\n", $text) ?? $text;
 
-        // Trim each line
-        $lines = explode("\n", $text);
-        $lines = array_map('trim', $lines);
-
-        // Remove empty lines but preserve paragraph breaks
-        $result = [];
-        $previousEmpty = false;
-        foreach ($lines as $line) {
-            if ($line === '') {
-                if (!$previousEmpty) {
-                    $result[] = '';
-                    $previousEmpty = true;
-                }
-            } else {
-                $result[] = $line;
-                $previousEmpty = false;
-            }
-        }
-
-        return trim(implode("\n", $result));
-    }
-
-    /**
-     * Record a failed image ingestion to prevent retrying on subsequent runs
-     *
-     * @param array{source_url: string, title: string, size_bytes: int, published_at: string, ext: string} $fileData
-     */
-    public function recordFailedImage(array $fileData, string $errorMessage): void
-    {
-        $sourceUrl = $fileData['source_url'];
-        $existingDocument = $this->documentRepository->findBySourceUrl($sourceUrl);
-
-        if ($existingDocument === null) {
-            $document = new AiDocument(
-                sourceUrl: $sourceUrl,
-                title: $fileData['title'],
-                type: 'image',
-                contentHash: 'failed:' . md5($errorMessage),
-                metadata: json_encode([
-                    'error' => $errorMessage,
-                    'failed_at' => date('c'),
-                    'size' => $fileData['size_bytes'],
-                    'extension' => $fileData['ext'],
-                ], JSON_THROW_ON_ERROR),
-            );
-            $this->entityManager->persist($document);
-            $this->entityManager->flush();
-            $this->entityManager->clear();
-        }
+        return trim($text);
     }
 }
