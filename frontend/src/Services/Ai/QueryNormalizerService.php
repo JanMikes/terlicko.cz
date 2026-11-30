@@ -29,7 +29,7 @@ PROMPT;
     public function __construct(
         private HttpClientInterface $openaiClient,
         private CacheItemPoolInterface $cache,
-        private string $chatModel,
+        private ModelProfile $model,
     ) {
     }
 
@@ -45,19 +45,21 @@ PROMPT;
 
         $response = $this->openaiClient->request('POST', 'chat/completions', [
             'json' => [
-                'model' => $this->chatModel,
+                ...$this->model->requestParams(100, 0.3),
                 'messages' => [
                     ['role' => 'system', 'content' => self::SYSTEM_PROMPT],
                     ['role' => 'user', 'content' => $query],
                 ],
-                'temperature' => 0.3,
-                'max_tokens' => 100,
             ],
         ]);
 
         /** @var array{choices: array<array{message: array{content: string}}>} $data */
         $data = $response->toArray();
-        $normalized = trim($data['choices'][0]['message']['content'] ?? $query);
+        $normalized = trim($data['choices'][0]['message']['content'] ?? '');
+        if ($normalized === '') {
+            // Reasoning models can return empty content (finish_reason=length): search with the raw query
+            return $query;
+        }
 
         // Cache for 24 hours
         $cacheItem->set($normalized);

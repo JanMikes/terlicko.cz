@@ -27,6 +27,9 @@ return static function(ContainerConfigurator $configurator): void
     $parameters->set('redis.port', env('REDIS_PORT'));
     $parameters->set('ai.embedding_model', env('AI_EMBEDDING_MODEL'));
     $parameters->set('ai.chat_model', env('AI_CHAT_MODEL'));
+    $parameters->set('ai.chat_reasoning_effort', env('AI_CHAT_REASONING_EFFORT'));
+    $parameters->set('ai.utility_model', env('AI_UTILITY_MODEL'));
+    $parameters->set('ai.utility_reasoning_effort', env('AI_UTILITY_REASONING_EFFORT'));
     $parameters->set('ai.chunk_size', env('AI_CHUNK_SIZE')->int());
     $parameters->set('ai.chunk_overlap', env('AI_CHUNK_OVERLAP')->int());
 
@@ -57,10 +60,19 @@ return static function(ContainerConfigurator $configurator): void
         ->arg('$openaiClient', service('openai.client'))
         ->arg('$embeddingModel', '%ai.embedding_model%');
 
+    // Model profiles: chat answers vs. cheap utility calls (titles, query normalisation, OCR)
+    $services->set('ai.model.chat', \Terlicko\Web\Services\Ai\ModelProfile::class)
+        ->factory([\Terlicko\Web\Services\Ai\ModelProfile::class, 'fromEnv'])
+        ->args(['%ai.chat_model%', '%ai.chat_reasoning_effort%']);
+
+    $services->set('ai.model.utility', \Terlicko\Web\Services\Ai\ModelProfile::class)
+        ->factory([\Terlicko\Web\Services\Ai\ModelProfile::class, 'fromEnv'])
+        ->args(['%ai.utility_model%', '%ai.utility_reasoning_effort%']);
+
     $services->set(\Terlicko\Web\Services\Ai\OpenAiChatService::class)
         ->autowire(false)
         ->arg('$openaiClient', service('openai.client'))
-        ->arg('$chatModel', '%ai.chat_model%');
+        ->arg('$chatModel', service('ai.model.chat'));
 
     $services->set(\Terlicko\Web\Services\Ai\ModerationService::class)
         ->autowire(false)
@@ -69,13 +81,13 @@ return static function(ContainerConfigurator $configurator): void
     $services->set(\Terlicko\Web\Services\Ai\ImageOcrService::class)
         ->autowire(false)
         ->arg('$openaiClient', service('openai.client'))
-        ->arg('$visionModel', '%ai.chat_model%');
+        ->arg('$visionModel', service('ai.model.utility'));
 
     $services->set(\Terlicko\Web\Services\Ai\QueryNormalizerService::class)
         ->autowire(false)
         ->arg('$openaiClient', service('openai.client'))
         ->arg('$cache', service('cache.app'))
-        ->arg('$chatModel', '%ai.chat_model%');
+        ->arg('$model', service('ai.model.utility'));
 
     // Controllers
     $services->load('Terlicko\\Web\\Controller\\', __DIR__ . '/../src/Controller/**/{*.php}');
@@ -107,7 +119,11 @@ return static function(ContainerConfigurator $configurator): void
             __DIR__ . '/../src/Services/Ai/ModerationService.php',
             __DIR__ . '/../src/Services/Ai/ImageOcrService.php',
             __DIR__ . '/../src/Services/Ai/QueryNormalizerService.php',
+            __DIR__ . '/../src/Services/Ai/ModelProfile.php',
         ]);
+
+    $services->get(\Terlicko\Web\Services\Ai\ConversationTitleGenerator::class)
+        ->arg('$model', service('ai.model.utility'));
     $services->load('Terlicko\\Web\\Query\\', __DIR__ . '/../src/Query/**/{*.php}');
 
     /** @see https://github.com/doctrine/migrations/issues/1406 */

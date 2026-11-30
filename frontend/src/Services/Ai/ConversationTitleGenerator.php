@@ -15,6 +15,7 @@ readonly final class ConversationTitleGenerator
     public function __construct(
         private HttpClientInterface $openaiClient,
         private EntityManagerInterface $entityManager,
+        private ModelProfile $model,
     ) {
     }
 
@@ -26,7 +27,7 @@ readonly final class ConversationTitleGenerator
         try {
             $response = $this->openaiClient->request('POST', 'chat/completions', [
                 'json' => [
-                    'model' => 'gpt-4o-mini',
+                    ...$this->model->requestParams(20, 0.7),
                     'messages' => [
                         [
                             'role' => 'system',
@@ -37,20 +38,16 @@ readonly final class ConversationTitleGenerator
                             'content' => $userMessage,
                         ],
                     ],
-                    'temperature' => 0.7,
-                    'max_tokens' => 20,
                 ],
             ]);
 
             /** @var array{choices: array<array{message: array{content: string}}>} $data */
             $data = $response->toArray();
 
-            if (!isset($data['choices'][0]['message']['content'])) {
+            $title = trim(trim($data['choices'][0]['message']['content'] ?? ''), '"\'');
+            if ($title === '') {
                 return $this->fallbackTitle($userMessage);
             }
-
-            $title = trim($data['choices'][0]['message']['content']);
-            $title = trim($title, '"\'');
 
             // Limit to 100 characters
             if (mb_strlen($title) > 100) {

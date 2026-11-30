@@ -10,7 +10,7 @@ readonly final class ImageOcrService
 {
     public function __construct(
         private HttpClientInterface $openaiClient,
-        private string $visionModel = 'gpt-4o',
+        private ModelProfile $visionModel,
     ) {
     }
 
@@ -30,7 +30,7 @@ readonly final class ImageOcrService
             try {
                 $response = $this->openaiClient->request('POST', 'chat/completions', [
                     'json' => [
-                        'model' => $this->visionModel,
+                        ...$this->visionModel->requestParams(4096, 0.0),
                         'messages' => [
                             [
                                 'role' => 'user',
@@ -48,7 +48,6 @@ readonly final class ImageOcrService
                                 ],
                             ],
                         ],
-                        'max_tokens' => 4096,
                     ],
                 ]);
 

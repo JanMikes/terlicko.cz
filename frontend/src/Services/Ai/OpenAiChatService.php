@@ -8,6 +8,9 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 readonly final class OpenAiChatService
 {
+    private const int MAX_OUTPUT_TOKENS = 1000;
+    private const float TEMPERATURE = 0.7;
+
     private const SYSTEM_PROMPT = <<<'PROMPT'
 Jsi pomocný asistent pro obec Těrlicko (Česká republika). Odpovídáš na otázky o službách obce, událostech a oficiálních informacích. Jsi integrován do oficiálních webových stránek obce (terlicko.cz).
 
@@ -69,7 +72,7 @@ PROMPT;
 
     public function __construct(
         private HttpClientInterface $openaiClient,
-        private string $chatModel,
+        private ModelProfile $chatModel,
     ) {
     }
 
@@ -95,10 +98,8 @@ PROMPT;
 
         $response = $this->openaiClient->request('POST', 'chat/completions', [
             'json' => [
-                'model' => $this->chatModel,
+                ...$this->chatModel->requestParams(self::MAX_OUTPUT_TOKENS, self::TEMPERATURE),
                 'messages' => $allMessages,
-                'temperature' => 0.7,
-                'max_tokens' => 1000,
             ],
         ]);
 
@@ -142,10 +143,8 @@ PROMPT;
 
         $response = $this->openaiClient->request('POST', 'chat/completions', [
             'json' => [
-                'model' => $this->chatModel,
+                ...$this->chatModel->requestParams(self::MAX_OUTPUT_TOKENS, self::TEMPERATURE),
                 'messages' => $allMessages,
-                'temperature' => 0.7,
-                'max_tokens' => 1000,
                 'stream' => true,
             ],
         ]);

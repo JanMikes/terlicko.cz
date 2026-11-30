@@ -7,6 +7,7 @@ namespace Terlicko\Web\Tests\Services\Ai;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
+use Terlicko\Web\Services\Ai\ModelProfile;
 use Terlicko\Web\Services\Ai\OpenAiChatService;
 
 final class OpenAiChatServiceTest extends TestCase
@@ -46,7 +47,7 @@ final class OpenAiChatServiceTest extends TestCase
     public function testStreamingFailsLoudlyOnHttpError(): void
     {
         $client = new MockHttpClient(new MockResponse('{"error":{"message":"Rate limit"}}', ['http_code' => 429]));
-        $service = new OpenAiChatService($client, 'test-model');
+        $service = new OpenAiChatService($client, new ModelProfile('test-model'));
 
         $this->expectException(\Throwable::class);
         iterator_to_array($service->generateStreamingCompletion([['role' => 'user', 'content' => 'x']]), false);
@@ -58,7 +59,7 @@ final class OpenAiChatServiceTest extends TestCase
     private function stream(array $chunks): string
     {
         $client = new MockHttpClient(new MockResponse((static fn () => yield from $chunks)()));
-        $service = new OpenAiChatService($client, 'test-model');
+        $service = new OpenAiChatService($client, new ModelProfile('test-model'));
 
         return implode('', iterator_to_array($service->generateStreamingCompletion([['role' => 'user', 'content' => 'x']]), false));
     }
