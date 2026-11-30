@@ -24,10 +24,16 @@ Report for a specific month:
 python3 generate.py 2026-03
 ```
 
+Report for a multi-month period (inclusive; cover, headings and the activity chart switch to per-month):
+
+```bash
+python3 generate.py 2026-06..2026-11   # → ~/Downloads/terlicko-ai-reports/ai-usage-2026-06_2026-11.pdf
+```
+
 Output:
 
-- `docs/ai-usage-report/output/ai-usage-YYYY-MM.html` – intermediate for manual tweaks
-- `docs/ai-usage-report/output/ai-usage-YYYY-MM.pdf`  – final deliverable for the client
+- `$TMPDIR/ai-usage-YYYY-MM.html` – intermediate for manual tweaks
+- `~/Downloads/terlicko-ai-reports/ai-usage-YYYY-MM.pdf` – final deliverable (override with `AI_REPORT_DIR`). Never inside the repo: it is public.
 
 ---
 
@@ -46,8 +52,8 @@ Six-page A4 PDF in the municipality branding:
 
 ## Prerequisites
 
-1. **SSH access** to the production server `root@spare.srv.thedevs.cz`
-   (deployment lives in `/deployment/terlicko`)
+1. **SSH access** to the production server `root@lily.srv.thedevs.cz`
+   (deployment lives in `/srv/terlicko`, Postgres service `db`)
 2. **Python 3.10+** locally — standard library only, no `pip install` needed
 3. **WeasyPrint** CLI in `$PATH` — tested with `WeasyPrint 68.1`
    ```bash
@@ -64,7 +70,7 @@ The pipeline is **reproducible** and **read-only** — nothing is written on the
 ```
 ┌────────────────┐    SSH    ┌──────────────────────────────┐    JSON    ┌─────────────┐
 │  generate.py   │ ────────▶ │  docker compose exec -T      │ ─────────▶ │  HTML       │
-│  (local)       │  query.sql│  postgres psql … (read-only) │            │  (Python    │
+│  (local)       │  query.sql│  db psql … (read-only)       │            │  (Python    │
 │                │           └──────────────────────────────┘            │   render)   │
 └────────────────┘                                                        └──────┬──────┘
                                                                                   │
@@ -82,7 +88,7 @@ The pipeline is **reproducible** and **read-only** — nothing is written on the
 | `docs/ai-usage-report/generate.py` | orchestration — SSH call, HTML rendering, WeasyPrint invocation |
 | `docs/ai-usage-report/query.sql` | single `SELECT` returning all metrics as one JSON blob |
 | `docs/ai-usage-report/template.html` | HTML/CSS template with `{{PLACEHOLDER}}` tokens |
-| `docs/ai-usage-report/output/` | generated HTML + PDF |
+| `~/Downloads/terlicko-ai-reports/` | generated PDFs (outside the public repo) |
 
 ### The database query
 
@@ -120,7 +126,7 @@ python3 generate.py 2026-04     # replace with target month
 The script:
 
 1. Reads `query.sql`
-2. SSHes to the server and runs it through `docker compose exec postgres psql`
+2. SSHes to the server and runs it through `docker compose exec db psql`
 3. Parses the JSON response
 4. Renders `template.html` with the values substituted
 5. Calls `weasyprint` to produce the PDF
@@ -128,7 +134,7 @@ The script:
 ### 2. Sanity-check the output
 
 ```bash
-open output/ai-usage-2026-04.pdf
+open ~/Downloads/terlicko-ai-reports/ai-usage-2026-04.pdf
 ```
 
 What to check:
@@ -142,15 +148,15 @@ What to check:
 
 If you need a one-off edit before sending:
 
-- Edit `output/ai-usage-YYYY-MM.html` and re-run:
+- Edit `$TMPDIR/ai-usage-YYYY-MM.html` and re-run:
   ```bash
-  weasyprint output/ai-usage-YYYY-MM.html output/ai-usage-YYYY-MM.pdf
+  weasyprint $TMPDIR/ai-usage-YYYY-MM.html ~/Downloads/terlicko-ai-reports/ai-usage-YYYY-MM.pdf
   ```
 - For permanent changes, edit `template.html` / `generate.py` and run `generate.py` again.
 
 ### 4. Hand it over to the client
 
-Final deliverable is `output/ai-usage-YYYY-MM.pdf` (~110 KB).
+Final deliverable is `~/Downloads/terlicko-ai-reports/ai-usage-YYYY-MM.pdf` (~110 KB).
 
 ---
 
@@ -159,8 +165,8 @@ Final deliverable is `output/ai-usage-YYYY-MM.pdf` (~110 KB).
 Run SQL directly when something is missing from the report:
 
 ```bash
-ssh root@spare.srv.thedevs.cz \
-  "cd /deployment/terlicko && docker compose exec -T postgres \
+ssh root@lily.srv.thedevs.cz \
+  "cd /srv/terlicko && docker compose exec -T db \
    psql -U terlickodatabase -d terlicko -c \"SELECT ...;\""
 ```
 
@@ -215,8 +221,8 @@ For pure visual changes (weekly grouping, colour palette) touch only `template.h
 | `Empty response from database` | SSH worked but psql returned nothing. Check `docker compose ps` on the server and make sure postgres is healthy. |
 | `weasyprint: command not found` | `brew install weasyprint` (macOS) or `pip install weasyprint` (needs system Pango/Cairo). |
 | `Invalid month: 'xxx'` | Parameter must be `YYYY-MM` (e.g. `2026-03`, not `March 2026`). |
-| Broken layout / empty PDF | Open `output/ai-usage-YYYY-MM.html` in a browser — layout errors are easier to spot there. |
-| SSH asks for a password | Install an SSH key (`ssh-copy-id root@spare.srv.thedevs.cz`); the script cannot handle interactive password prompts. |
+| Broken layout / empty PDF | Open `$TMPDIR/ai-usage-YYYY-MM.html` in a browser — layout errors are easier to spot there. |
+| SSH asks for a password | Install an SSH key (`ssh-copy-id root@lily.srv.thedevs.cz`); the script cannot handle interactive password prompts. |
 
 ---
 
@@ -225,7 +231,7 @@ For pure visual changes (weekly grouping, colour palette) touch only `template.h
 - The script connects to the database **read-only** via `psql -c "SELECT …"`
   — no `UPDATE` / `INSERT` / `DELETE` anywhere.
 - The query never logs raw message content — it only aggregates (counts, lengths).
-- The `output/*.pdf` contains **only aggregated numbers and conversation titles** — no
+- The generated PDF contains **only aggregated numbers and conversation titles** — no
   PII of individual citizens.
 - If the client ever asks for a dump of specific questions, treat it as a GDPR matter
   (the municipality is the data controller, not us).
