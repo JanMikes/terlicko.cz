@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Terlicko\Web\Tests\Services\Ai;
 
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Clock\MockClock;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Terlicko\Web\Services\Ai\ModelProfile;
@@ -60,5 +61,26 @@ final class ModelProfileTest extends TestCase
         self::assertSame('none', $sent['reasoning_effort']);
         self::assertArrayNotHasKey('temperature', $sent);
         self::assertArrayNotHasKey('max_tokens', $sent);
+    }
+    public function testSystemPromptCarriesTodaysPragueDate(): void
+    {
+        $sent = null;
+        $client = new MockHttpClient(function (string $method, string $url, array $options) use (&$sent): MockResponse {
+            self::assertIsString($options['body']);
+            $sent = json_decode($options['body'], true);
+
+            return new MockResponse((string) json_encode([
+                'choices' => [['message' => ['content' => 'x']]],
+                'model' => 'm',
+                'usage' => ['prompt_tokens' => 1, 'completion_tokens' => 1, 'total_tokens' => 2],
+            ]));
+        });
+
+        // 23:30 UTC on Sunday 2026-11-29 is already Monday 30. 11. in Prague
+        $clock = new MockClock(new \DateTimeImmutable('2026-11-29 23:30:00', new \DateTimeZone('UTC')));
+        (new OpenAiChatService($client, new ModelProfile('m'), $clock))->generateCompletion([['role' => 'user', 'content' => 'x']]);
+
+        /** @var array{messages: list<array{content: string}>} $sent */
+        self::assertStringContainsString('DNEŠNÍ DATUM: pondělí 30. 11. 2026', $sent['messages'][0]['content']);
     }
 }

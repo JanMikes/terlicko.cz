@@ -7,61 +7,137 @@ namespace Terlicko\Web\Services\Ai;
 readonly final class ContextBuilder
 {
     /**
-     * Build context from search results with structured formatting
-     *
-     * @param array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string}> $searchResults
-     * @param int $maxTokens Maximum tokens for context
-     * @return array{context: string, sources: array<array{url: string, title: string, type: string}>}
+     * Budget in ESTIMATED tokens (chars / 2, deliberately pessimistic for Czech).
+     * ~24k characters: room for 10+ full chunks instead of the 1–2 the old 2000 allowed.
      */
-    public function buildContext(array $searchResults, int $maxTokens = 2000): array
+    public const int DEFAULT_MAX_TOKENS = 12000;
+
+    /** More chunks of one long PDF crowd out other documents without adding new facts. */
+    private const int MAX_CHUNKS_PER_SOURCE = 3;
+
+    private const array TYPE_LABELS = [
+        'aktualita' => 'aktualita',
+        'uredni_deska' => 'úřední deska',
+        'kalendar_akci' => 'kalendář akcí',
+        'sekce' => 'stránka webu',
+        'stranka' => 'stránka webu',
+        'webpage' => 'stránka webu',
+        'pdf' => 'dokument PDF',
+        'image' => 'obrázek (přepis textu)',
+    ];
+
+    /**
+     * Build the LLM context from search results.
+     *
+     * Every distinct source URL gets ONE number, used both in the context label
+     * (`[Zdroj N …]`) and as `index` in the returned sources — the model cites `[[N]]`
+     * and the UI resolves N through that index, never through list position.
+     *
+     * @param array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata?: string|null}> $searchResults
+     * @return array{context: string, sources: list<array{index: int, url: string, title: string, type: string}>}
+     */
+    public function buildContext(array $searchResults, int $maxTokens = self::DEFAULT_MAX_TOKENS): array
     {
         $contextParts = [];
-        $sources = [];
-        $seenUrls = [];
+        /** @var array<string, array{index: int, url: string, title: string, type: string}> $sourcesByUrl */
+        $sourcesByUrl = [];
+        /** @var array<string, int> $chunksPerUrl */
+        $chunksPerUrl = [];
         $currentTokens = 0;
-        $sourceIndex = 1;
 
         foreach ($searchResults as $result) {
-            $chunkText = $this->cleanChunkContent($result['content']);
-            $title = $result['title'];
+            $url = $result['source_url'];
 
-            // Format chunk with source reference for better LLM understanding
-            $formattedChunk = "[Zdroj {$sourceIndex}: {$title}]\n{$chunkText}";
+            if (($chunksPerUrl[$url] ?? 0) >= self::MAX_CHUNKS_PER_SOURCE) {
+                continue;
+            }
+
+            $index = isset($sourcesByUrl[$url]) ? $sourcesByUrl[$url]['index'] : count($sourcesByUrl) + 1;
+            $metadata = $this->decodeMetadata($result['metadata'] ?? null);
+
+            $formattedChunk = $this->header($index, $result['title'], $result['document_type'], $url, $metadata)
+                . "\n" . $this->cleanChunkContent($result['content']);
             $chunkTokens = $this->estimateTokens($formattedChunk);
 
-            // Stop if adding this chunk would exceed max tokens
+            // Skip (not stop): a smaller, later chunk may still fit
             if ($currentTokens + $chunkTokens > $maxTokens) {
-                break;
+                continue;
             }
 
-            // Add chunk to context
             $contextParts[] = $formattedChunk;
             $currentTokens += $chunkTokens;
+            $chunksPerUrl[$url] = ($chunksPerUrl[$url] ?? 0) + 1;
 
-            // Track source
-            $sourceUrl = $result['source_url'];
-            if (!in_array($sourceUrl, $seenUrls, true)) {
-                $sources[] = [
-                    'url' => $sourceUrl,
-                    'title' => $title,
-                    'type' => $result['document_type'],
-                ];
-                $seenUrls[] = $sourceUrl;
-                $sourceIndex++;
-            }
+            $sourcesByUrl[$url] ??= [
+                'index' => $index,
+                'url' => $url,
+                'title' => $result['title'],
+                'type' => $result['document_type'],
+            ];
         }
 
-        // Join with clear separator
-        $context = implode("\n\n---\n\n", $contextParts);
-
         return [
-            'context' => $context,
-            'sources' => $sources,
+            'context' => implode("\n\n---\n\n", $contextParts),
+            'sources' => array_values($sourcesByUrl),
         ];
     }
 
     /**
-     * Clean chunk content for better embedding and context quality
+     * @param array<string, mixed> $metadata
+     */
+    private function header(int $index, string $title, string $documentType, string $url, array $metadata): string
+    {
+        $type = is_string($metadata['type'] ?? null) ? $metadata['type'] : $documentType;
+        $parts = ["Zdroj {$index}: {$title}", self::TYPE_LABELS[$type] ?? $type];
+
+        if (is_string($metadata['parent_title'] ?? null) && $metadata['parent_title'] !== '') {
+            $parts[] = 'příloha k: ' . $metadata['parent_title'];
+        }
+        foreach (['published_at' => 'zveřejněno', 'event_date' => 'termín akce', 'valid_until' => 'platí do'] as $key => $label) {
+            $date = $this->formatDate($metadata[$key] ?? null);
+            if ($date !== null) {
+                $parts[] = "{$label} {$date}";
+            }
+        }
+        $parts[] = $url;
+
+        return '[' . implode(' | ', $parts) . ']';
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function decodeMetadata(?string $json): array
+    {
+        if ($json === null || $json === '') {
+            return [];
+        }
+
+        try {
+            $decoded = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return [];
+        }
+
+        /** @var array<string, mixed> */
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    private function formatDate(mixed $value): ?string
+    {
+        if (!is_string($value) || $value === '') {
+            return null;
+        }
+
+        try {
+            return (new \DateTimeImmutable($value))->format('j. n. Y');
+        } catch (\Exception) {
+            return null;
+        }
+    }
+
+    /**
+     * Clean chunk content for better context quality
      * - Removes excessive markdown formatting
      * - Normalizes whitespace
      */
@@ -76,34 +152,11 @@ readonly final class ContextBuilder
         // Normalize multiple newlines to double newlines
         $content = preg_replace('/\n{3,}/', "\n\n", $content) ?? $content;
 
-        // Trim whitespace
         return trim($content);
     }
 
     /**
-     * Format sources as citations
-     *
-     * @param array<array{url: string, title: string}> $sources
-     */
-    public function formatCitations(array $sources): string
-    {
-        if (empty($sources)) {
-            return '';
-        }
-
-        $citations = [];
-        foreach ($sources as $index => $source) {
-            $citations[] = sprintf('[%d] %s (%s)', $index + 1, $source['title'], $source['url']);
-        }
-
-        return implode("\n", $citations);
-    }
-
-    /**
-     * Estimate token count for Czech text
-     *
-     * Uses mb_strlen for accurate character count (Czech diacritics are multi-byte).
-     * Czech text averages ~2 characters per token due to longer words and diacritics.
+     * Estimate token count for Czech text (~2 characters per token, pessimistic).
      */
     private function estimateTokens(string $text): int
     {

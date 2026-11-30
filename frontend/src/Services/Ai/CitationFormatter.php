@@ -44,7 +44,7 @@ readonly final class CitationFormatter
      * Reorders sources to ensure webpages appear in initial results,
      * then splits into initial (shown) and expanded (hidden) groups.
      *
-     * @param array<array{url: string, title: string, type?: string}> $sources
+     * @param array<array{url: string, title: string, type?: string, index?: int}> $sources
      * @return array{initial: array<int, array{url: string, title: string, type: string, index: int}>, expanded: array<int, array{url: string, title: string, type: string, index: int}>, hasMore: bool}
      */
     public function formatForApi(array $sources): array
@@ -57,14 +57,19 @@ readonly final class CitationFormatter
             ];
         }
 
-        // Reorder to prioritize webpages in initial results
+        // `index` is the number the model cites as [[n]] (assigned by ContextBuilder) and
+        // must survive the display reordering below — the UI resolves citations by it.
+        foreach ($sources as $position => $source) {
+            $sources[$position]['index'] ??= $position + 1;
+        }
+
+        // Reorder to prioritize webpages in initial results (display order only)
         $reordered = $this->reorderWithWebpagesPriority($sources);
 
-        // Format all sources with index
         $formatted = [];
-        foreach ($reordered as $index => $source) {
+        foreach ($reordered as $source) {
             $formatted[] = [
-                'index' => $index + 1,
+                'index' => $source['index'],
                 'url' => $source['url'],
                 'title' => $source['title'],
                 'type' => $source['type'] ?? 'unknown',
@@ -88,8 +93,8 @@ readonly final class CitationFormatter
      * Strategy: Move up to MIN_WEBPAGES_IN_INITIAL webpages to the front,
      * while preserving relative order within each type group.
      *
-     * @param array<array{url: string, title: string, type?: string}> $sources
-     * @return array<array{url: string, title: string, type?: string}>
+     * @param array<array{url: string, title: string, type?: string, index: int}> $sources
+     * @return array<array{url: string, title: string, type?: string, index: int}>
      */
     private function reorderWithWebpagesPriority(array $sources): array
     {

@@ -34,6 +34,8 @@ final class AiEvalCommand extends Command
     private const string JUDGE_PROMPT = <<<'PROMPT'
 You grade answers of a Czech municipal chatbot (obec Těrlicko). The bot must answer ONLY from the
 provided CONTEXT (excerpts of the municipality's documents), in correct Czech, concisely.
+The bot's instructions also allow (count as grounded, never as errors): the municipal office phone
+596 423 239 as a general referral, and stating that information is missing.
 Given the conversation HISTORY, the QUESTION, the CONTEXT and the ANSWER, return JSON:
 {
   "answerable_from_context": true|false,   // does the CONTEXT contain what is needed to answer?
