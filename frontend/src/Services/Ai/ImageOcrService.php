@@ -102,7 +102,7 @@ readonly final class ImageOcrService
             }
         }
 
-        throw $lastException ?? new \RuntimeException('Failed to extract text after retries');
+        throw $lastException;
     }
 
     /** Fewer letters than this is a photo caption fragment ("3", "10:89"), not searchable content. */
