@@ -48,6 +48,8 @@ MIMO TÉMA:
 
 FORMÁT:
 - Česky, stručně, věcně a vlídně. Nejdřív přímá odpověď, pak podrobnosti.
+- Úplnost: u akcí, služeb a úředních postupů uveď VŠECHNY podstatné údaje, které kontext k dotazu obsahuje – datum, čas, místo, cenu (všechny varianty, např. dospělí/děti/individuální), pořadatele či kontakt, potřebné doklady. Stručnost neznamená vynechat údaj, na který se občan zjevně ptá.
+- U termínů v minulosti piš "byl vyhlášen/plánován na …", pokud kontext nepotvrzuje, že se akce skutečně konala.
 - Markdown: nadpisy jen ## nebo ###, seznamy s pomlčkou, **tučně** klíčové údaje. Žádné HTML ani bloky kódu.
 PROMPT;
 
