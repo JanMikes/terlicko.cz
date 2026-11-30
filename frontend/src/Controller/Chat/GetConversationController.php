@@ -12,13 +12,19 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
+use Terlicko\Web\Repository\AiHandoffRepository;
 use Terlicko\Web\Services\Ai\ConversationManager;
+use Terlicko\Web\Services\Ai\Handoff\HandoffConfig;
+use Terlicko\Web\Services\Ai\Handoff\HandoffEligibility;
 
 #[Route('/chat/{conversationId}', name: 'chat_get_conversation', methods: ['GET'], requirements: ['conversationId' => '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'])]
 final class GetConversationController extends AbstractController
 {
     public function __construct(
         private readonly ConversationManager $conversationManager,
+        private readonly HandoffConfig $handoffConfig,
+        private readonly HandoffEligibility $handoffEligibility,
+        private readonly AiHandoffRepository $handoffRepository,
     ) {
     }
 
@@ -45,6 +51,9 @@ final class GetConversationController extends AbstractController
             throw new NotFoundHttpException('Conversation not found');
         }
 
+        $handoffEnabled = $this->handoffConfig->isEnabled();
+        $handedOffMessageIds = $handoffEnabled ? $this->handoffRepository->findSentMessageIds($conversation) : [];
+
         // Build messages array
         $messages = [];
         foreach ($conversation->getMessages() as $message) {
@@ -61,6 +70,15 @@ final class GetConversationController extends AbstractController
                 if ($citations !== null) {
                     $messageData['citations'] = $citations;
                 }
+            }
+
+            // Offer to pass an unanswered question to the office: 'available', 'sent' or null
+            if ($handoffEnabled && $message->isAssistantMessage()) {
+                $messageData['handoff'] = match (true) {
+                    isset($handedOffMessageIds[$message->getId()->toString()]) => 'sent',
+                    $this->handoffEligibility->isEligible($message) => 'available',
+                    default => null,
+                };
             }
 
             $messages[] = $messageData;

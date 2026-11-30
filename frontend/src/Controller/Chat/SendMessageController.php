@@ -18,6 +18,8 @@ use Terlicko\Web\Services\Ai\CitationFormatter;
 use Terlicko\Web\Services\Ai\ContextBuilder;
 use Terlicko\Web\Services\Ai\ConversationManager;
 use Terlicko\Web\Services\Ai\ConversationTitleGenerator;
+use Terlicko\Web\Services\Ai\Handoff\HandoffConfig;
+use Terlicko\Web\Services\Ai\Handoff\HandoffEligibility;
 use Terlicko\Web\Services\Ai\ModerationService;
 use Terlicko\Web\Services\Ai\OfftopicService;
 use Terlicko\Web\Services\Ai\OpenAiChatService;
@@ -37,6 +39,8 @@ final class SendMessageController extends AbstractController
         private readonly ConversationTitleGenerator $titleGenerator,
         private readonly RateLimiterFactoryInterface $aiChatMessagesLimiter,
         private readonly RateLimiterFactoryInterface $aiChatDailyLimiter,
+        private readonly HandoffConfig $handoffConfig,
+        private readonly HandoffEligibility $handoffEligibility,
     ) {
     }
 
@@ -158,6 +162,8 @@ final class SendMessageController extends AbstractController
         $citationFormatter = $this->citationFormatter;
         $offtopicService = $this->offtopicService;
         $titleGenerator = $this->titleGenerator;
+        $handoffEnabled = $this->handoffConfig->isEnabled();
+        $handoffEligibility = $this->handoffEligibility;
         $needsTitle = $conversation->getTitle() === null;
 
         $response->setCallback(function () use (
@@ -171,7 +177,9 @@ final class SendMessageController extends AbstractController
             $contextData,
             $guestId,
             $userMessage,
-            $needsTitle
+            $needsTitle,
+            $handoffEnabled,
+            $handoffEligibility
         ) {
             $fullResponse = '';
 
@@ -220,12 +228,16 @@ final class SendMessageController extends AbstractController
                     $conversation,
                     'assistant',
                     $fullResponse,
-                    $citations
+                    $citations,
+                    $isOfftopic ? HandoffEligibility::offtopicMetadata() : null,
                 );
 
-                // Send message ID for feedback functionality
+                // Send message ID for feedback functionality (+ whether to offer passing it to the office)
                 echo "event: message_saved\n";
-                echo 'data: ' . json_encode(['message_id' => $assistantMessage->getId()->toString()]) . "\n\n";
+                echo 'data: ' . json_encode([
+                    'message_id' => $assistantMessage->getId()->toString(),
+                    'handoff_available' => $handoffEnabled && $handoffEligibility->isEligible($assistantMessage),
+                ]) . "\n\n";
                 if (ob_get_level() > 0) {
                     ob_flush();
                 }

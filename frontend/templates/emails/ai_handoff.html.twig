@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+    <meta charset="utf-8">
+    <title>Dotaz z webu (asistentka Terka)</title>
+</head>
+<body style="margin:0;padding:24px;background:#f4f6fa;font-family:Arial,Helvetica,sans-serif;color:#1e293b;font-size:15px;line-height:1.5;">
+<div style="max-width:640px;margin:0 auto;background:#ffffff;border-radius:8px;padding:24px;border:1px solid #e2e8f0;">
+    <p style="margin:0 0 12px;">Dobrý den,</p>
+    <p style="margin:0 0 12px;">
+        občan se přes chat na webu terlicko.cz zeptal AI asistentky Terky na otázku, na kterou neuměla odpovědět,
+        a požádal o předání dotazu obecnímu úřadu.
+    </p>
+    <p style="margin:0 0 20px;padding:10px 14px;background:#dbeafe;border-radius:6px;">
+        <strong>Odpovězte prosím přímo na tento e-mail</strong> – odpověď půjde na adresu tazatele:
+        <a href="mailto:{{ citizen_email }}" style="color:#3b5998;">{{ citizen_email }}</a>
+    </p>
+
+    <h2 style="font-size:16px;margin:0 0 6px;color:#354169;">Dotaz</h2>
+    <p style="margin:0 0 20px;padding:12px 14px;background:#f1f5f9;border-left:4px solid #354169;border-radius:4px;white-space:pre-line;">{{ question }}</p>
+
+    {% if note %}
+        <h2 style="font-size:16px;margin:0 0 6px;color:#354169;">Poznámka tazatele</h2>
+        <p style="margin:0 0 20px;padding:12px 14px;background:#f1f5f9;border-radius:4px;white-space:pre-line;">{{ note }}</p>
+    {% endif %}
+
+    <h2 style="font-size:16px;margin:0 0 6px;color:#354169;">Odpověď asistentky Terky</h2>
+    <p style="margin:0 0 20px;padding:12px 14px;background:#f8fafc;border-radius:4px;color:#475569;white-space:pre-line;">{{ answer }}</p>
+
+    {% if context is not empty %}
+        <h2 style="font-size:16px;margin:0 0 6px;color:#354169;">Předchozí průběh konverzace</h2>
+        <table role="presentation" style="width:100%;border-collapse:collapse;margin:0 0 20px;font-size:14px;">
+            {% for message in context %}
+                <tr>
+                    <td style="vertical-align:top;padding:6px 10px 6px 0;width:70px;color:#64748b;font-weight:bold;">{{ message.role == 'user' ? 'Tazatel' : 'Terka' }}</td>
+                    <td style="vertical-align:top;padding:6px 0;white-space:pre-line;">{{ message.content }}</td>
+                </tr>
+            {% endfor %}
+        </table>
+    {% endif %}
+
+    <p style="margin:0 0 4px;font-size:13px;color:#64748b;">Dotaz položen: {{ asked_at|date('j. n. Y H:i') }}</p>
+    <p style="margin:0 0 20px;font-size:13px;color:#64748b;">Předáno úřadu: {{ handed_off_at|date('j. n. Y H:i') }}</p>
+
+    <hr style="border:none;border-top:1px solid #e2e8f0;margin:0 0 12px;">
+    <p style="margin:0;font-size:12px;color:#94a3b8;">
+        Tento e-mail byl odeslán automaticky z chatu na webu obce Těrlicko (terlicko.cz).
+        Tazatel výslovně souhlasil s předáním svého dotazu a e-mailové adresy Obecnímu úřadu Těrlicko za účelem odpovědi.
+    </p>
+</div>
+</body>
+</html>
