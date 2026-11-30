@@ -681,7 +681,7 @@ export interface KomponentyVizitky extends Struct.ComponentSchema {
 }
 
 declare module '@strapi/strapi' {
-  export module Public {
+  export namespace Public {
     export interface ComponentSchemas {
       'elementy.banner': ElementyBanner;
       'elementy.clovek-samospravy': ElementyClovekSamospravy;

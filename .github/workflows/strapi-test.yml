@@ -1,0 +1,62 @@
+# Strapi PR check — builds the production image (including the admin panel) and
+# boots it against an empty Postgres, so a broken dependency bump or admin build
+# fails on the PR instead of in the deploy. Never pushes or deploys anything:
+# shipping stays in strapi.yml (push to main only).
+
+name: Strapi Tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'strapi/**'
+      - '.github/workflows/strapi-*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-boot:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: strapi
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build production image
+        run: docker build --target prod -t strapi-ci ./strapi
+
+      - name: npm audit (production dependencies, informational)
+        run: docker run --rm --entrypoint "" strapi-ci npm audit --omit=dev || true
+
+      - name: Boot against an empty database
+        run: |
+          docker run -d --name strapi-ci \
+            --network ${{ job.services.postgres.network }} \
+            -e DATABASE_HOST=postgres -e DATABASE_NAME=strapi \
+            -e DATABASE_USERNAME=postgres -e DATABASE_PASSWORD=postgres \
+            -e APP_KEYS=a2V5MQ==,a2V5Mg== -e JWT_SECRET=ci -e ADMIN_JWT_SECRET=ci \
+            -e API_TOKEN_SALT=ci -e TRANSFER_TOKEN_SALT=ci \
+            -e ENCRYPTION_KEY=0123456789abcdef0123456789abcdef \
+            -p 1337:1337 --entrypoint "" strapi-ci npm run start
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:1337/_health; then
+              curl -fsS -o /dev/null http://127.0.0.1:1337/admin/auth/login
+              echo "Strapi is up"
+              exit 0
+            fi
+            sleep 3
+          done
+          docker logs strapi-ci
+          exit 1
+
+      - name: Strapi logs
+        if: always()
+        run: docker logs strapi-ci 2>&1 | tail -100 || true
