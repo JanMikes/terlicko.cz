@@ -29,7 +29,6 @@ parameters:
     checkUninitializedProperties: true
     reportUnmatchedIgnoredErrors: false
     ignoreErrors:
-        - "#^Call to an undefined method Symfony\\\\Config\\\\Framework\\\\Messenger#"
         -
             message: "#^Parameter \\#1 \\$data of static method Terlicko\\\\Web\\\\Value\\\\Content\\\\Data\\\\#"
             paths:
