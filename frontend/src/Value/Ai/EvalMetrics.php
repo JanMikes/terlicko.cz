@@ -17,7 +17,7 @@ namespace Terlicko\Web\Value\Ai;
  *                               question, and grounded < 2 (see EvalJudgement::isUnsupportedAnswer)
  *  - grounded_ratio             over ALL graded rows: share with grounded = 2
  *  - refusal_when_answerable_ratio
- *                               over rows where answerable_from_context = true: share refused
+ *                               over rows where answerable_from_context = true: share refused with correct = 0
  *
  * A ratio with an empty denominator is NaN (never 0 or 1: it would fake a good or bad score).
  */
@@ -67,7 +67,9 @@ readonly final class EvalMetrics
             if ($judgement->answerableFromContext) {
                 $answerable++;
                 $correctPoints += $judgement->correct;
-                if ($judgement->refused) {
+                // A full answer that also says one detail is missing is flagged "refused" by the
+                // judge; only a refusal that delivered nothing (correct 0) is a real miss.
+                if ($judgement->refused && $judgement->correct === 0) {
                     $refusedWhenAnswerable++;
                 }
             }
@@ -102,7 +104,7 @@ readonly final class EvalMetrics
             'answer_quality' => ['Answer quality on questions whose retrieved context contained the answer: (2*full + partial) / (2*n), 0..1.', static fn (self $m): float => $m->answerQuality],
             'unsupported_answer_ratio' => ['Share of graded questions answered although the context did not contain the answer (not refused, not a clarifying question, grounded < 2).', static fn (self $m): float => $m->unsupportedAnswerRatio],
             'grounded_ratio' => ['Share of graded answers whose every factual claim is supported by the context (grounded = 2).', static fn (self $m): float => $m->groundedRatio],
-            'refusal_when_answerable_ratio' => ['Share of questions with the answer in the context that the bot refused anyway.', static fn (self $m): float => $m->refusalWhenAnswerableRatio],
+            'refusal_when_answerable_ratio' => ['Share of questions with the answer in the context that the bot refused without answering (correct 0).', static fn (self $m): float => $m->refusalWhenAnswerableRatio],
             'questions_total' => ['Questions evaluated in the last completed run.', static fn (self $m): float => $m->questions],
             'errors_total' => ['Questions of the last completed run that failed (API error or unusable judge verdict).', static fn (self $m): float => $m->errors],
             'last_success_timestamp_seconds' => ['Unix time the last eval run completed and wrote this file.', static fn (self $m): float => $finishedAt],
