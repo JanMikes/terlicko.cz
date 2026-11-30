@@ -103,7 +103,7 @@ PROMPT;
             $retrievalStart = microtime(true);
             // Same retrieval call as SendMessageController (history rewrite + dual-query search)
             $search = $this->vectorSearchService->searchForChat($q['question'], $history, 20);
-            /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string}> $results */
+            /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null}> $results */
             $results = $search['results'];
             $context = $this->contextBuilder->buildContext($results);
             $retrievalMs = (int) ((microtime(true) - $retrievalStart) * 1000);

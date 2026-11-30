@@ -143,7 +143,7 @@ final class SendMessageController extends AbstractController
         if ($search['search_query'] !== $userMessage) {
             error_log('Chat search query rewritten: ' . json_encode(['message' => $userMessage, 'search_query' => $search['search_query']], JSON_UNESCAPED_UNICODE));
         }
-        /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string}> $searchResults */
+        /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null}> $searchResults */
         $searchResults = $search['results'];
         $contextData = $this->contextBuilder->buildContext($searchResults);
 

@@ -59,10 +59,13 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
     /**
      * Find similar chunks with hybrid search (vector + keyword)
      *
-     * Keyword matching uses Postgres full-text search over unaccented text ('simple' config,
-     * no language stemming): every keyword is a crude Czech stem matched as a word prefix
-     * ("odpad:*" matches "odpady", "odpadů"), and queries typed without diacritics still match.
-     * Keyword hits are ranked by the number of matched terms, then by ts_rank.
+     * Keyword matching runs a word-start regex over unaccented, lowercased text: every keyword is
+     * a crude Czech stem matched as a word prefix ("odpad" matches "odpady", "odpadů"; "počet" does
+     * not match "rozpočet"), and queries typed without diacritics still match. Keyword hits are
+     * ranked by the number of matched terms, then by vector distance.
+     *
+     * Not full-text search: without a stored tsvector column, to_tsvector() over 20k chunks costs
+     * ~1.1 s per pass; this scan ~0.35 s (the former ILIKE scan ~1.3 s).
      *
      * Keyword-only hits (outside the vector top 100) still carry their real vector distance.
      *
@@ -74,7 +77,8 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
         $vectorString = '[' . implode(',', $queryVector) . ']';
         $conn = $this->getEntityManager()->getConnection();
 
-        $terms = self::buildTsQueryTerms(self::extractKeywordPatterns($keywords));
+        // Stems of 4+ chars match as a word prefix, shorter terms ("tj", "sk", "les") as a whole word
+        $terms = self::extractKeywordPatterns($keywords);
 
         // No significant keywords: vector-only search
         if ($terms === []) {
@@ -105,13 +109,16 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
             ])->fetchAllAssociative();
         }
 
+        // Terms are bound as parameters; SQL unaccents them and strips every non-alphanumeric
+        // character, so only plain text reaches the regex (terms left empty are dropped).
         $termParams = [];
-        $matchCountParts = [];
+        $termValues = [];
         foreach ($terms as $index => $term) {
             $termParams["term_{$index}"] = $term;
-            $matchCountParts[] = "(kw.tsv @@ to_tsquery('simple', unaccent(:term_{$index})))::int";
+            $prefix = mb_strlen($term) >= 4 ? 'true' : 'false';
+            $termValues[] = "(CAST(:term_{$index} AS text), {$prefix})";
         }
-        $matchCountExpr = implode(' + ', $matchCountParts);
+        $termValuesList = implode(', ', $termValues);
 
         $sql = <<<SQL
             WITH vector_search AS (
@@ -124,25 +131,37 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
                 ORDER BY rank
                 LIMIT 100
             ),
-            keyword_matches AS (
-                SELECT
-                    c.id as chunk_id,
-                    ({$matchCountExpr}) as matched_terms,
-                    ts_rank(kw.tsv, kw.query) as text_rank
-                FROM ai_chunks c
+            keyword_terms AS (
+                -- \m = start of a word, \M = end of a word (short terms must match a whole word)
+                SELECT '\\m' || t.term || CASE WHEN t.prefix THEN '' ELSE '\\M' END as pattern
+                FROM (VALUES {$termValuesList}) AS raw(term, prefix)
                 CROSS JOIN LATERAL (
-                    SELECT
-                        to_tsvector('simple', unaccent(c.content)) as tsv,
-                        to_tsquery('simple', unaccent(:ts_query)) as query
-                ) kw
-                WHERE kw.tsv @@ kw.query
+                    SELECT regexp_replace(lower(unaccent(raw.term)), '[^[:alnum:]]', '', 'g') as term, raw.prefix as prefix
+                ) t
+                WHERE t.term <> ''
+            ),
+            keyword_any AS (
+                SELECT '(?:' || string_agg(pattern, '|') || ')' as pattern
+                FROM keyword_terms
+                HAVING count(*) > 0
+            ),
+            keyword_matches AS MATERIALIZED (
+                -- One alternation regex filters all chunks; terms are counted on the matches only
+                SELECT x.chunk_id, x.text
+                FROM (SELECT c.id as chunk_id, lower(unaccent(c.content)) as text FROM ai_chunks c) x
+                CROSS JOIN keyword_any ka
+                WHERE x.text ~ ka.pattern
             ),
             keyword_search AS (
                 SELECT
-                    chunk_id,
-                    matched_terms::float as keyword_rank,
-                    ROW_NUMBER() OVER (ORDER BY matched_terms DESC, text_rank DESC, chunk_id) as rank
-                FROM keyword_matches
+                    km.chunk_id,
+                    mt.matched_terms::float as keyword_rank,
+                    ROW_NUMBER() OVER (ORDER BY mt.matched_terms DESC, (e.vector <=> :query_vector::vector), km.chunk_id) as rank
+                FROM keyword_matches km
+                CROSS JOIN LATERAL (
+                    SELECT count(*) as matched_terms FROM keyword_terms kt WHERE km.text ~ kt.pattern
+                ) mt
+                LEFT JOIN ai_embeddings e ON e.chunk_id = km.chunk_id
                 ORDER BY rank
                 LIMIT 100
             )
@@ -169,30 +188,12 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
         SQL;
 
         $params = array_merge(
-            ['query_vector' => $vectorString, 'limit' => $limit, 'ts_query' => implode(' | ', $terms)],
+            ['query_vector' => $vectorString, 'limit' => $limit],
             $termParams
         );
 
         /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null, distance: float, keyword_rank: float, combined_score: float}> */
         return $conn->executeQuery($sql, $params)->fetchAllAssociative();
-    }
-
-    /**
-     * Turn keyword patterns into tsquery terms: stems of 4+ chars match as a word prefix,
-     * shorter terms ("tj", "sk", "les") must match a whole word.
-     * Patterns contain only letters and digits, so they are safe tsquery operands.
-     *
-     * @param array<int, string> $patterns
-     * @return list<string>
-     */
-    public static function buildTsQueryTerms(array $patterns): array
-    {
-        $terms = [];
-        foreach ($patterns as $pattern) {
-            $terms[] = mb_strlen($pattern) >= 4 ? $pattern . ':*' : $pattern;
-        }
-
-        return array_values(array_unique($terms));
     }
 
     /**
@@ -206,7 +207,7 @@ final class AiEmbeddingRepository extends ServiceEntityRepository
     public static function extractKeywordPatterns(string $query): array
     {
         // Remove punctuation and split into words
-        $cleanQuery = preg_replace('/[^\p{L}\p{N}\s]/u', ' ', $query);
+        $cleanQuery = preg_replace('/[^\p{L}\p{Nd}\s]/u', ' ', $query);
         if ($cleanQuery === null) {
             return [];
         }
