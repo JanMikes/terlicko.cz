@@ -177,7 +177,7 @@ readonly final class IngestionService
      */
     public function prune(array $seenUrls, bool $force = false, bool $dryRun = false): PrunePlan
     {
-        $plan = PrunePlan::create($this->documentRepository->findAllSourceUrls(), $seenUrls, $force);
+        $plan = PrunePlan::create($this->documentRepository->findAllSourceUrls(), $seenUrls, $force, $this->documentRepository->findAllTypes());
 
         if (!$plan->blocked && !$dryRun) {
             $this->documentRepository->deleteByIds(array_keys($plan->toDelete));
@@ -219,7 +219,11 @@ readonly final class IngestionService
         }
 
         $isNew = $document === null;
+        $connection = $this->entityManager->getConnection();
 
+        // One transaction per document: the chat never sees it without chunks mid-replace,
+        // and a failed insert keeps the previous version instead of an empty one.
+        $connection->beginTransaction();
         try {
             if ($document === null) {
                 $document = new AiDocument(
@@ -268,6 +272,11 @@ readonly final class IngestionService
             }
 
             $this->entityManager->flush();
+            $connection->commit();
+        } catch (\Throwable $e) {
+            $connection->rollBack();
+
+            throw $e;
         } finally {
             // Free memory, and never leave half-written entities for the next document's flush
             $this->entityManager->clear();

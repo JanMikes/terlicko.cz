@@ -58,6 +58,17 @@ final class AiDocumentRepository extends ServiceEntityRepository
     }
 
     /**
+     * @return array<string, string> document id => type (pdf, image, webpage)
+     */
+    public function findAllTypes(): array
+    {
+        /** @var array<string, string> */
+        return $this->getEntityManager()->getConnection()
+            ->executeQuery('SELECT id, type FROM ai_documents')
+            ->fetchAllKeyValue();
+    }
+
+    /**
      * Delete documents by id; chunks and embeddings go with them (ON DELETE CASCADE).
      *
      * @param array<string> $ids

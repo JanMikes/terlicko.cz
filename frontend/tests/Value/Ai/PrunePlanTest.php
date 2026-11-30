@@ -75,4 +75,29 @@ final class PrunePlanTest extends TestCase
 
         return $seen;
     }
+
+    public function testBlocksWhenOneTypeWouldBeWipedEvenUnderTheGlobalLimit(): void
+    {
+        $existing = $this->existing(20);
+        $types = [];
+        foreach (array_keys($existing) as $i => $id) {
+            $types[$id] = $i < 5 ? 'image' : 'webpage';
+        }
+        // All 5 images vanish (e.g. upload listing lost permission): 25 % of all, 100 % of images
+        $seen = array_fill_keys(array_slice(array_values($existing), 5), true);
+
+        $plan = PrunePlan::create($existing, $seen, types: $types);
+
+        self::assertTrue($plan->blocked);
+        self::assertStringContainsString('"image"', (string) $plan->blockReason);
+    }
+
+    public function testSmallPerTypeLossIsAllowed(): void
+    {
+        $existing = $this->existing(20);
+        $types = array_fill_keys(array_keys($existing), 'webpage');
+        $seen = array_fill_keys(array_slice(array_values($existing), 2), true);
+
+        self::assertFalse(PrunePlan::create($existing, $seen, types: $types)->blocked);
+    }
 }

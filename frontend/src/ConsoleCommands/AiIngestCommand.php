@@ -159,42 +159,41 @@ final class AiIngestCommand extends Command
             array_values($stats),
         ));
 
+        $pruneOk = true;
         if ($isFullRun && !$input->getOption('no-prune')) {
-            $this->prune($io, $seenUrls, (bool) $input->getOption('prune-force'));
+            $pruneOk = $this->prune($io, $seenUrls, (bool) $input->getOption('prune-force'));
         } else {
             $io->comment('Pruning skipped (partial run or --no-prune).');
         }
 
         $io->success(sprintf('Created %d, updated %d documents, %d chunks embedded', $stats['created'], $stats['updated'], $stats['chunks']));
 
-        return Command::SUCCESS;
+        // Non-zero exit on a blocked prune so the nightly cron alerts instead of warning forever
+        return $pruneOk ? Command::SUCCESS : Command::FAILURE;
     }
 
     /**
      * @param array<string, true> $seenUrls
+     * @return bool false when the prune was blocked (needs a human look)
      */
-    private function prune(SymfonyStyle $io, array $seenUrls, bool $pruneForce): void
+    private function prune(SymfonyStyle $io, array $seenUrls, bool $pruneForce): bool
     {
         $io->section('Pruning documents not seen in this run');
         $plan = $this->ingestionService->prune($seenUrls, $pruneForce);
 
         if ($plan->toDelete === []) {
             $io->comment('Nothing to prune.');
-            return;
+            return true;
         }
 
         $io->listing(array_values($plan->toDelete));
 
         if ($plan->blocked) {
-            $io->warning(sprintf(
-                'NOT pruned: %d of %d documents would be deleted (limit %d%%). Check the run, then use --prune-force.',
-                count($plan->toDelete),
-                $plan->totalDocuments,
-                (int) (PrunePlan::MAX_RATIO * 100),
-            ));
-            return;
+            $io->error(sprintf('NOT pruned: %s. Check the list above, then rerun with --prune-force.', $plan->blockReason));
+            return false;
         }
 
         $io->comment(sprintf('Pruned %d of %d documents.', count($plan->toDelete), $plan->totalDocuments));
+        return true;
     }
 }
