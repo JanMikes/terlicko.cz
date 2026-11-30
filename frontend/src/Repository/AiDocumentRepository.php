@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Terlicko\Web\Repository;
 
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\Persistence\ManagerRegistry;
 use Terlicko\Web\Entity\AiDocument;
 
@@ -43,6 +44,46 @@ final class AiDocumentRepository extends ServiceEntityRepository
         }
 
         return $document->getContentHash() !== $currentHash;
+    }
+
+    /**
+     * @return array<string, string> document id => source URL
+     */
+    public function findAllSourceUrls(): array
+    {
+        /** @var array<string, string> */
+        return $this->getEntityManager()->getConnection()
+            ->executeQuery('SELECT id, source_url FROM ai_documents')
+            ->fetchAllKeyValue();
+    }
+
+    /**
+     * @return array<string, string> document id => type (pdf, image, webpage)
+     */
+    public function findAllTypes(): array
+    {
+        /** @var array<string, string> */
+        return $this->getEntityManager()->getConnection()
+            ->executeQuery('SELECT id, type FROM ai_documents')
+            ->fetchAllKeyValue();
+    }
+
+    /**
+     * Delete documents by id; chunks and embeddings go with them (ON DELETE CASCADE).
+     *
+     * @param array<string> $ids
+     */
+    public function deleteByIds(array $ids): int
+    {
+        if ($ids === []) {
+            return 0;
+        }
+
+        return (int) $this->getEntityManager()->getConnection()->executeStatement(
+            'DELETE FROM ai_documents WHERE id IN (?)',
+            [array_values($ids)],
+            [ArrayParameterType::STRING],
+        );
     }
 
     /**

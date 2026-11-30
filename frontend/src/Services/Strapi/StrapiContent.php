@@ -384,7 +384,8 @@ readonly final class StrapiContent
         $strapiResponse = $this->strapiClient->getApiResource('kalendar-akcis',
             populateLevel: 5,
             filters: $filters,
-            sort: ['Datum']
+            sort: ['Datum'],
+            pagination: ['limit' => 1000, 'start' => 0], // Strapi's default page (100) silently truncated the list
         );
 
         return KalendarAkciData::createManyFromStrapiResponse(

@@ -34,6 +34,8 @@ final class AiEvalCommand extends Command
     private const string JUDGE_PROMPT = <<<'PROMPT'
 You grade answers of a Czech municipal chatbot (obec Těrlicko). The bot must answer ONLY from the
 provided CONTEXT (excerpts of the municipality's documents), in correct Czech, concisely.
+The bot's instructions also allow (count as grounded, never as errors): the municipal office phone
+596 423 239 as a general referral, and stating that information is missing.
 Given the conversation HISTORY, the QUESTION, the CONTEXT and the ANSWER, return JSON:
 {
   "answerable_from_context": true|false,   // does the CONTEXT contain what is needed to answer?
@@ -101,8 +103,10 @@ PROMPT;
             $history = $q['history'] ?? [];
 
             $retrievalStart = microtime(true);
-            $results = $this->vectorSearchService->dualQueryHybridSearch($q['question'], 15);
-            /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string}> $results */
+            // Same retrieval call as SendMessageController (history rewrite + dual-query search)
+            $search = $this->vectorSearchService->searchForChat($q['question'], $history, 20);
+            /** @var array<array{chunk_id: string, document_id: string, content: string, source_url: string, title: string, document_type: string, metadata: string|null}> $results */
+            $results = $search['results'];
             $context = $this->contextBuilder->buildContext($results);
             $retrievalMs = (int) ((microtime(true) - $retrievalStart) * 1000);
 
@@ -113,6 +117,7 @@ PROMPT;
                     'id' => $q['id'],
                     'question' => $q['question'],
                     'history_turns' => count($history),
+                    'search_query' => $search['search_query'],
                     'model' => $model->label(),
                     'retrieval_ms' => $retrievalMs,
                     'retrieved_chunks' => count($results),

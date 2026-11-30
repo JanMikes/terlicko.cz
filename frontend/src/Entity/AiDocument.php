@@ -102,6 +102,23 @@ class AiDocument
         return $this->metadata;
     }
 
+    /**
+     * Refresh title and metadata (e.g. renamed article, changed expiry date).
+     * Returns true when something changed.
+     */
+    public function updateDetails(string $title, ?string $metadata): bool
+    {
+        if ($this->title === $title && $this->metadata === $metadata) {
+            return false;
+        }
+
+        $this->title = $title;
+        $this->metadata = $metadata;
+        $this->updatedAt = new \DateTimeImmutable();
+
+        return true;
+    }
+
     public function getCreatedAt(): \DateTimeImmutable
     {
         return $this->createdAt;

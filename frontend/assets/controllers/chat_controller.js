@@ -779,6 +779,8 @@ export default class extends Controller {
         const noInfoPhrases = [
             // AI doesn't have the information
             'nemám k dispozici',
+            'nemám konkrétní informace',
+            'v dostupných informacích není',
             'nemám informaci',
             'tuto informaci bohužel',
             'informaci nemám',
@@ -816,8 +818,7 @@ export default class extends Controller {
 
         // First, handle [text][[n]] format - linked text with citation
         html = html.replace(/\[([^\]]+)\]\[\[(\d+)\]\]/g, (match, text, num) => {
-            const index = parseInt(num, 10) - 1;
-            const source = allSources[index];
+            const source = this.findSource(allSources, num);
             if (source) {
                 return `<a href="${source.url}" target="_blank" class="citation-text-link" title="${this.escapeHtml(source.title)}">${text}<sup>[${num}]</sup></a>`;
             }
@@ -826,8 +827,7 @@ export default class extends Controller {
 
         // Then, handle standalone [[n]] format - just superscript link
         html = html.replace(/\[\[(\d+)\]\]/g, (match, num) => {
-            const index = parseInt(num, 10) - 1;
-            const source = allSources[index];
+            const source = this.findSource(allSources, num);
             if (source) {
                 return `<sup><a href="${source.url}" target="_blank" class="citation-link" title="${this.escapeHtml(source.title)}">[${num}]</a></sup>`;
             }
@@ -835,6 +835,16 @@ export default class extends Controller {
         });
 
         return html;
+    }
+
+    /**
+     * Resolve citation [[n]] by the source's own index (the server reorders sources for
+     * display, so list position is NOT the citation number). Old stored citations
+     * without an index fall back to position.
+     */
+    findSource(allSources, num) {
+        const n = parseInt(num, 10);
+        return allSources.find(source => source.index === n) ?? (allSources.some(source => 'index' in source) ? undefined : allSources[n - 1]);
     }
 
     /**
