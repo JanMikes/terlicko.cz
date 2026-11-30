@@ -97,6 +97,49 @@ final class HandoffControllerTest extends WebTestCase
         self::assertCount(1, $this->handoffRepository()->findAll());
     }
 
+    public function testHandoffBeingSentIsNotSentTwice(): void
+    {
+        $conversation = $this->createConversation();
+        $answer = $this->addUnansweredQuestion($conversation);
+        $entityManager = static::getContainer()->get(EntityManagerInterface::class);
+        $entityManager->persist(new AiHandoff($answer, 'obcan@example.com', null, new \DateTimeImmutable()));
+        $entityManager->flush();
+
+        $this->postHandoff($conversation, ['message_id' => $answer->getId()->toString(), 'email' => 'obcan@example.com', 'consent' => true]);
+
+        self::assertResponseStatusCodeSame(409);
+        self::assertEmailCount(0);
+    }
+
+    public function testPurgingConversationDeletesItsHandoffIncludingEmail(): void
+    {
+        $conversation = $this->createConversation();
+        $answer = $this->addUnansweredQuestion($conversation);
+        $this->postHandoff($conversation, ['message_id' => $answer->getId()->toString(), 'email' => 'obcan@example.com', 'consent' => true]);
+        self::assertResponseIsSuccessful();
+
+        // Retention purge = plain SQL DELETE relying on the DB cascades
+        $connection = static::getContainer()->get(EntityManagerInterface::class)->getConnection();
+        self::assertEquals(1, $connection->fetchOne('SELECT COUNT(*) FROM ai_handoffs WHERE conversation_id = ?', [$conversation->getId()->toString()]));
+        $connection->executeStatement('DELETE FROM ai_conversations WHERE id = ?', [$conversation->getId()->toString()]);
+
+        self::assertEquals(0, $connection->fetchOne('SELECT COUNT(*) FROM ai_handoffs WHERE email = ?', ['obcan@example.com']));
+    }
+
+    public function testStalePendingHandoffCanBeRetried(): void
+    {
+        $conversation = $this->createConversation();
+        $answer = $this->addUnansweredQuestion($conversation);
+        $entityManager = static::getContainer()->get(EntityManagerInterface::class);
+        $entityManager->persist(new AiHandoff($answer, 'obcan@example.com', null, new \DateTimeImmutable('-1 hour')));
+        $entityManager->flush();
+
+        $this->postHandoff($conversation, ['message_id' => $answer->getId()->toString(), 'email' => 'obcan@example.com', 'consent' => true]);
+
+        self::assertResponseIsSuccessful();
+        self::assertEmailCount(1);
+    }
+
     /**
      * @return iterable<string, array{array<string, mixed>}>
      */

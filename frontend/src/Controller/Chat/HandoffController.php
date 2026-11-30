@@ -15,7 +15,6 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
-use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Validator\Constraints as Assert;
@@ -37,6 +36,7 @@ final class HandoffController extends AbstractController
 {
     private const int EMAIL_MAX_LENGTH = 254;
     private const int NOTE_MAX_LENGTH = 1000;
+    private const string PENDING_TIMEOUT = '-5 minutes';
 
     public function __construct(
         private readonly HandoffConfig $config,
@@ -104,6 +104,15 @@ final class HandoffController extends AbstractController
             return new JsonResponse(['status' => AiHandoff::STATUS_SENT, 'already_sent' => true]);
         }
 
+        // Another request is sending it right now (a stale pending row from a crashed request may be retried)
+        if (
+            $handoff !== null
+            && $handoff->getStatus() === AiHandoff::STATUS_PENDING
+            && $handoff->getCreatedAt() > $this->clock->now()->modify(self::PENDING_TIMEOUT)
+        ) {
+            return $this->error('in_progress', 'Dotaz se již předává.', Response::HTTP_CONFLICT);
+        }
+
         if (($data['consent'] ?? null) !== true) {
             return $this->error('consent_required', 'Pro předání dotazu je potřeba váš souhlas.', Response::HTTP_UNPROCESSABLE_ENTITY);
         }
@@ -153,7 +162,8 @@ final class HandoffController extends AbstractController
 
         try {
             $this->mailer->send($handoff);
-        } catch (TransportExceptionInterface $exception) {
+        } catch (\Throwable $exception) {
+            // Any failure (SMTP, misconfigured sender, template) ends as `failed`, never stuck `pending`
             $handoff->markFailed();
             $this->entityManager->flush();
             $this->logger->error('AI hand-off e-mail could not be sent', [
