@@ -18,6 +18,8 @@ final class EvalMetricsTest extends TestCase
             self::row(true, false, 2, 1),
             self::row(true, false, 1, 0),
             self::row(true, true, 2, 0),
+            // answerable: complete answer that also notes a missing detail -> judge says refused, not a miss
+            self::row(true, true, 2, 2),
             // not answerable: correct refusal, unsupported claim, grounded referral, clarifying question
             self::row(false, true, 2, 2),
             self::row(false, false, 0, 0),
@@ -30,18 +32,19 @@ final class EvalMetricsTest extends TestCase
         ]);
 
         self::assertSame('gpt-x@low', $metrics->model);
-        self::assertSame(11, $metrics->questions);
+        self::assertSame(12, $metrics->questions);
         self::assertSame(3, $metrics->errors);
-        self::assertSame(8, $metrics->judged);
-        self::assertSame(4, $metrics->answerable);
-        // (2 + 1 + 0 + 0) / (2 * 4)
-        self::assertEqualsWithDelta(3 / 8, $metrics->answerQuality, 1e-9);
-        // only the grounded=0 non-refusal on an unanswerable question, over all 8 graded
-        self::assertEqualsWithDelta(1 / 8, $metrics->unsupportedAnswerRatio, 1e-9);
-        // grounded=2: rows 1, 2, 4, 5, 7
-        self::assertEqualsWithDelta(5 / 8, $metrics->groundedRatio, 1e-9);
-        self::assertEqualsWithDelta(1 / 4, $metrics->refusalWhenAnswerableRatio, 1e-9);
-        self::assertEqualsWithDelta(3 / 11, $metrics->errorRatio(), 1e-9);
+        self::assertSame(9, $metrics->judged);
+        self::assertSame(5, $metrics->answerable);
+        // (2 + 1 + 0 + 0 + 2) / (2 * 5)
+        self::assertEqualsWithDelta(5 / 10, $metrics->answerQuality, 1e-9);
+        // only the grounded=0 non-refusal on an unanswerable question, over all 9 graded
+        self::assertEqualsWithDelta(1 / 9, $metrics->unsupportedAnswerRatio, 1e-9);
+        // grounded=2: rows 1, 2, 4, 5, 6, 8
+        self::assertEqualsWithDelta(6 / 9, $metrics->groundedRatio, 1e-9);
+        // only the refusal with correct 0 counts, not the complete answer with a caveat
+        self::assertEqualsWithDelta(1 / 5, $metrics->refusalWhenAnswerableRatio, 1e-9);
+        self::assertEqualsWithDelta(3 / 12, $metrics->errorRatio(), 1e-9);
     }
 
     public function testEmptyDenominatorIsNanNotZero(): void
