@@ -6,11 +6,11 @@ namespace Terlicko\Web\Controller\Chat;
 
 use Ramsey\Uuid\Uuid;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
-use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
 use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 use Symfony\Component\Routing\Attribute\Route;
@@ -48,8 +48,10 @@ final class SendMessageController extends AbstractController
     {
         // Get guest ID
         $guestIdCookie = $request->cookies->get('ai_guest_id');
-        if (!$guestIdCookie || !Uuid::isValid($guestIdCookie)) {
-            throw new BadRequestHttpException('Missing or invalid guest ID');
+        if (!is_string($guestIdCookie) || !Uuid::isValid($guestIdCookie)) {
+            // Browser lost the cookie but still has the conversation in localStorage:
+            // the UI starts a fresh conversation and resends (not an application error)
+            return self::conversationUnavailable();
         }
         $guestId = Uuid::fromString($guestIdCookie);
 
@@ -81,7 +83,7 @@ final class SendMessageController extends AbstractController
         );
 
         if ($conversation === null || !$conversation->isActive()) {
-            throw new NotFoundHttpException('Conversation not found or ended');
+            return self::conversationUnavailable();
         }
 
         // Get user message
@@ -277,5 +279,10 @@ final class SendMessageController extends AbstractController
         });
 
         return $response;
+    }
+
+    private static function conversationUnavailable(): JsonResponse
+    {
+        return new JsonResponse(['error' => 'conversation_unavailable'], Response::HTTP_NOT_FOUND);
     }
 }

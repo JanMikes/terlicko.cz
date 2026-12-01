@@ -487,6 +487,45 @@ export default class extends Controller {
         }
     }
 
+    postMessage(message) {
+        return fetch(`/chat/${this.conversationId}/messages`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            credentials: 'include',
+            body: JSON.stringify({ message }),
+        });
+    }
+
+    async isConversationUnavailable(response) {
+        try {
+            const data = await response.clone().json();
+            return data.error === 'conversation_unavailable';
+        } catch (e) {
+            return false;
+        }
+    }
+
+    async recoverFromUnavailableConversation(message) {
+        const staleId = this.conversationId;
+        const data = this.getStoredConversations();
+        data.conversations = data.conversations.filter(c => c.id !== staleId);
+        data.activeId = null;
+        this.saveConversationsToStorage(data);
+        this.conversations = data.conversations;
+
+        // Fresh screen with just the question being resent
+        this.newConversation();
+        if (this.hasWelcomeTarget) {
+            this.welcomeTarget.classList.add('d-none');
+        }
+        this.addMessage('user', message);
+        this.showLoading();
+
+        await this.startConversation();
+    }
+
     async sendMessage(event) {
         event.preventDefault();
 
@@ -524,14 +563,17 @@ export default class extends Controller {
 
         try {
             // Send message with SSE
-            const response = await fetch(`/chat/${this.conversationId}/messages`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                credentials: 'include',
-                body: JSON.stringify({ message }),
-            });
+            let response = await this.postMessage(message);
+
+            // The browser lost its guest cookie (or the conversation ended) while the chip is
+            // still in localStorage: drop the stale conversation, start a fresh one, resend once.
+            if (response.status === 404 && await this.isConversationUnavailable(response)) {
+                await this.recoverFromUnavailableConversation(message);
+                if (!this.conversationId) {
+                    throw new Error('Failed to start a new conversation');
+                }
+                response = await this.postMessage(message);
+            }
 
             if (!response.ok) {
                 if (response.status === 429) {

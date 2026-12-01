@@ -32,8 +32,9 @@ final class GetConversationController extends AbstractController
     {
         // Get guest ID
         $guestIdCookie = $request->cookies->get('ai_guest_id');
-        if (!$guestIdCookie || !Uuid::isValid($guestIdCookie)) {
-            throw new BadRequestHttpException('Missing or invalid guest ID');
+        if (!is_string($guestIdCookie) || !Uuid::isValid($guestIdCookie)) {
+            // Cookie cleared but chip still in localStorage: the UI drops the chip on 404
+            throw new NotFoundHttpException('Conversation not found');
         }
         $guestId = Uuid::fromString($guestIdCookie);
 

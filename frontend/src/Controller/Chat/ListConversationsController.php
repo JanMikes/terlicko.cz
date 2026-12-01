@@ -9,7 +9,6 @@ use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Terlicko\Web\Repository\AiConversationRepository;
 
@@ -25,8 +24,9 @@ final class ListConversationsController extends AbstractController
     {
         // Get guest ID
         $guestIdCookie = $request->cookies->get('ai_guest_id');
-        if (!$guestIdCookie || !Uuid::isValid($guestIdCookie)) {
-            throw new BadRequestHttpException('Missing or invalid guest ID');
+        if (!is_string($guestIdCookie) || !Uuid::isValid($guestIdCookie)) {
+            // No guest yet (or cookie cleared): nothing to list
+            return new JsonResponse([]);
         }
         $guestId = Uuid::fromString($guestIdCookie);
 
