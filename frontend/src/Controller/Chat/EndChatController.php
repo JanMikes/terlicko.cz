@@ -9,8 +9,6 @@ use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
-use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Terlicko\Web\Services\Ai\ConversationManager;
 
@@ -22,31 +20,30 @@ final class EndChatController extends AbstractController
     ) {
     }
 
+    /**
+     * Idempotent: the chat UI calls this when a citizen closes a conversation chip, also for
+     * conversations that no longer exist for this browser (cleared/expired guest cookie,
+     * stale localStorage). "Nothing to end" is 204, not a 4xx error (Sentry noise).
+     */
     public function __invoke(Request $request, string $conversationId): Response
     {
-        // Get guest ID
         $guestIdCookie = $request->cookies->get('ai_guest_id');
-        if (!$guestIdCookie || !Uuid::isValid($guestIdCookie)) {
-            throw new BadRequestHttpException('Missing or invalid guest ID');
-        }
-        $guestId = Uuid::fromString($guestIdCookie);
-
-        // Get conversation
-        if (!Uuid::isValid($conversationId)) {
-            throw new BadRequestHttpException('Invalid conversation ID');
+        if (!is_string($guestIdCookie) || !Uuid::isValid($guestIdCookie) || !Uuid::isValid($conversationId)) {
+            return new Response(status: Response::HTTP_NO_CONTENT);
         }
 
         $conversation = $this->conversationManager->getConversation(
             Uuid::fromString($conversationId),
-            $guestId
+            Uuid::fromString($guestIdCookie),
         );
 
         if ($conversation === null) {
-            throw new NotFoundHttpException('Conversation not found');
+            return new Response(status: Response::HTTP_NO_CONTENT);
         }
 
-        // End conversation
-        $this->conversationManager->endConversation($conversation);
+        if ($conversation->isActive()) {
+            $this->conversationManager->endConversation($conversation);
+        }
 
         return new JsonResponse([
             'status' => 'ended',
