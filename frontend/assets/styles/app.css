@@ -282,7 +282,7 @@ header.bg-dark {
 .hero-chat-face {
     position: absolute;
     left: -2px;
-    bottom: -8px;
+    bottom: 0; /* image has no transparent bottom strip */
     width: 80px;
     height: auto;
     z-index: 5;
@@ -351,7 +351,7 @@ header.bg-dark {
 
     .hero-chat-face {
         width: 70px;
-        bottom: -7px;
+        bottom: 0; /* image has no transparent bottom strip */
     }
 
     .hero-chat-avatar-placeholder {
@@ -377,7 +377,7 @@ header.bg-dark {
 
     .hero-chat-face {
         width: 60px;
-        bottom: -6px;
+        bottom: 0; /* image has no transparent bottom strip */
     }
 
     .hero-chat-avatar-placeholder {
@@ -411,7 +411,7 @@ header.bg-dark {
 
     .hero-chat-face {
         width: 55px;
-        bottom: -5px;
+        bottom: 0; /* image has no transparent bottom strip */
     }
 
     .hero-chat-avatar-placeholder {
