@@ -165,9 +165,6 @@ export default class extends Controller {
     renderConversationChips() {
         if (!this.hasConversationsListTarget) return;
 
-        // Find the new conversation button
-        const newBtn = this.conversationsListTarget.querySelector('.chat-new-btn');
-
         // Remove existing chips (but keep the new button)
         const existingChips = this.conversationsListTarget.querySelectorAll('.chat-conversation-chip');
         existingChips.forEach(chip => chip.remove());
@@ -181,20 +178,35 @@ export default class extends Controller {
             }
         }
 
-        // Add chips for each conversation
+        // Add chips for each conversation. The "+ Nová" button stays FIRST in the list, so
+        // it is never pushed into the clipped overflow by many chips.
         this.conversations.forEach(conv => {
-            const chip = document.createElement('button');
-            chip.type = 'button';
+            const title = conv.title || 'Konverzace';
+            const chip = document.createElement('div');
             chip.className = 'chat-conversation-chip';
             if (conv.id === this.conversationId) {
                 chip.classList.add('active');
             }
-            chip.textContent = conv.title || 'Konverzace';
-            chip.dataset.conversationId = conv.id;
-            chip.dataset.action = 'click->chat#switchConversation';
 
-            // Insert before the new button
-            this.conversationsListTarget.insertBefore(chip, newBtn);
+            const label = document.createElement('button');
+            label.type = 'button';
+            label.className = 'chat-chip-label';
+            label.textContent = title;
+            label.title = title;
+            label.dataset.conversationId = conv.id;
+            label.dataset.action = 'click->chat#switchConversation';
+
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'chat-chip-close';
+            remove.innerHTML = '&times;';
+            remove.title = 'Zavřít konverzaci';
+            remove.setAttribute('aria-label', `Zavřít konverzaci ${title}`);
+            remove.dataset.conversationId = conv.id;
+            remove.dataset.action = 'click->chat#removeConversation';
+
+            chip.append(label, remove);
+            this.conversationsListTarget.appendChild(chip);
         });
 
         // Check if we need to show "show more" button
@@ -209,7 +221,12 @@ export default class extends Controller {
 
         // Check if content overflows (more than 2 lines)
         const list = this.conversationsListTarget;
-        const isOverflowing = list.scrollHeight > 60; // Slightly more than max-height
+        // Measurable only while the modal is visible (hidden → scrollHeight 0), so this is
+        // re-run from open(). Expanded lists have no max-height, hence the 60px fallback.
+        if (list.offsetParent === null) return;
+        const isOverflowing = list.classList.contains('expanded')
+            ? list.scrollHeight > 60
+            : list.scrollHeight > list.clientHeight + 1;
 
         if (isOverflowing && !list.classList.contains('expanded')) {
             this.showMoreBtnTarget.classList.remove('d-none');
@@ -302,6 +319,38 @@ export default class extends Controller {
     }
 
     /**
+     * Close a conversation: drop its chip and end it on the server (an ended conversation
+     * is not re-added by syncConversations). The record itself stays for the 24-month
+     * retention / quality evaluation.
+     */
+    async removeConversation(event) {
+        event.stopPropagation();
+        const id = event.currentTarget.dataset.conversationId;
+        if (!id) return;
+
+        const data = this.getStoredConversations();
+        data.conversations = data.conversations.filter(c => c.id !== id);
+        const wasActive = id === this.conversationId;
+        if (wasActive) {
+            data.activeId = null;
+        }
+        this.saveConversationsToStorage(data);
+        this.conversations = data.conversations;
+
+        if (wasActive) {
+            this.newConversation();
+        } else {
+            this.renderConversationChips();
+        }
+
+        try {
+            await fetch(`/chat/${encodeURIComponent(id)}/end`, { method: 'POST', credentials: 'include' });
+        } catch (error) {
+            console.error('Error ending conversation:', error);
+        }
+    }
+
+    /**
      * Sync conversations with backend on modal open
      */
     async syncConversations() {
@@ -386,6 +435,9 @@ export default class extends Controller {
         if (this.conversations && this.conversations.length > 0) {
             this.syncConversations();
         }
+
+        // Chips were rendered while the modal was hidden (unmeasurable) — re-check overflow now
+        this.checkShowMoreVisibility();
 
         // Don't start conversation automatically - wait for user to send first message
         // The conversation will be started in sendMessage() when needed
@@ -674,8 +726,9 @@ export default class extends Controller {
         tempDiv.innerHTML = newHtml;
         morphdom(contentDiv, tempDiv);
 
-        // Extract sources for footer section
-        const { initial, expanded, hasMore } = normalizedSources;
+        // Extract sources for footer section: the sources the answer actually cites come
+        // first (in citation order), everything else retrieved goes under "další zdroje".
+        const { initial, expanded, hasMore } = this.splitSourcesByCitation(content, allSources, normalizedSources);
 
         // Only show sources when response is final and AI actually used them
         // Don't show sources if AI says it doesn't have the information
@@ -753,6 +806,7 @@ export default class extends Controller {
                     ${icon}
                     ${this.escapeHtml(source.title)}
                 </a>
+                ${this.sourceKind(source) ? `<span class="chat-source-kind">· ${this.escapeHtml(this.sourceKind(source))}</span>` : ''}
             </li>
         `;
     }
@@ -821,6 +875,60 @@ export default class extends Controller {
         // Convert inline citations [[n]] to clickable links
         html = this.convertInlineCitations(html, sources);
         return html;
+    }
+
+    /**
+     * Cited sources (by [[n]] in the answer, first-mention order, one entry per URL) become
+     * the visible list; the rest is collapsed. Falls back to the server split when the answer
+     * cites nothing resolvable.
+     */
+    splitSourcesByCitation(content, allSources, fallback) {
+        const cited = [];
+        const seenUrls = new Set();
+        for (const match of content.matchAll(/\[\[(\d+)\]\]/g)) {
+            const source = this.findSource(allSources, match[1]);
+            if (source && !seenUrls.has(source.url)) {
+                seenUrls.add(source.url);
+                cited.push(source);
+            }
+        }
+        if (cited.length === 0) {
+            return fallback;
+        }
+
+        const rest = [];
+        for (const source of allSources) {
+            if (!seenUrls.has(source.url)) {
+                seenUrls.add(source.url);
+                rest.push(source);
+            }
+        }
+
+        return { initial: cited, expanded: rest, hasMore: rest.length > 0 };
+    }
+
+    /**
+     * Short kind label so same-titled sources stay distinguishable
+     * (e.g. the calendar event and the news article "Badmintonový turnaj").
+     */
+    sourceKind(source) {
+        if (source.type === 'faq') return 'ověřená odpověď úřadu';
+        if (source.type === 'pdf') return 'PDF';
+        if (source.type === 'image') return 'obrázek';
+        let path = '';
+        try {
+            path = new URL(source.url, window.location.origin).pathname;
+        } catch (e) {
+            return '';
+        }
+        const kinds = [
+            ['/kalendar-akci', 'kalendář akcí'],
+            ['/aktualita', 'aktualita'],
+            ['/aktuality', 'aktualita'],
+            ['/uredni-deska', 'úřední deska'],
+        ];
+        const found = kinds.find(([prefix]) => path.startsWith(prefix));
+        return found ? found[1] : '';
     }
 
     /**
