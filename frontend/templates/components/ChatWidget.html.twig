@@ -10,7 +10,9 @@
     #aiChatModal .modal-content {
         pointer-events: auto !important;
         border-radius: 16px;
-        overflow: hidden;
+        /* visible: the character image sits on the header's bottom edge and overflows above
+           the modal; corners are rounded on the header/footer themselves */
+        overflow: visible;
         border: none !important;
         --bs-modal-border-width: 0;
         --bs-modal-border-color: transparent;
@@ -64,6 +66,7 @@
         padding: 20px 24px;
         position: relative;
         min-height: 100px;
+        border-radius: 16px 16px 0 0;
     }
     .chat-modal-header .chat-title {
         color: #fff;
@@ -104,7 +107,7 @@
     .chat-character {
         position: absolute;
         right: 60px;
-        top: -52px;
+        bottom: 0; /* anchored to the header's bottom edge, however tall the chip list makes it */
         width: 140px;
         height: auto;
         pointer-events: none;
@@ -370,7 +373,7 @@
         display: flex;
         flex-wrap: wrap;
         gap: 6px;
-        max-height: 56px;
+        max-height: 64px; /* exactly two rows of chips (28px + 6px gap + 28px), no half-cut row */
         overflow: hidden;
         transition: max-height 0.3s;
         align-items: center;
@@ -463,6 +466,7 @@
     .chat-modal-footer {
         background: #354169;
         padding: 14px 20px;
+        border-radius: 0 0 16px 16px;
     }
     .chat-footer-info {
         display: flex;
@@ -511,7 +515,6 @@
         .chat-character {
             width: 100px;
             right: 40px;
-            top: -6px;
         }
         .chat-conversations {
             margin-right: 140px;
@@ -832,11 +835,11 @@
     <div class="modal fade" id="aiChatModal" tabindex="-1" data-chat-target="modal">
         <div class="modal-dialog modal-dialog-centered modal-lg">
             <div class="chat-modal-wrapper">
-                {# Character image outside modal-content to allow overflow #}
-                <img src="{{ asset('images/ai-assistant-1.png') }}" alt="Terka" class="chat-character" data-chat-target="headerAvatar">
                 <div class="modal-content">
                 {# Modal Header #}
                 <div class="chat-modal-header">
+                    {# Character sits on the header's bottom edge and overflows above it #}
+                    <img src="{{ asset('images/ai-assistant-1.png') }}" alt="Terka" class="chat-character" data-chat-target="headerAvatar">
                     <div class="d-flex align-items-center">
                         <h5 class="chat-title mb-0">AI Asistentka Terka</h5>
                         <button type="button" class="chat-config-btn" data-chat-target="configButton" data-action="click->chat#showAvatarSelection" title="Změnit avatara">

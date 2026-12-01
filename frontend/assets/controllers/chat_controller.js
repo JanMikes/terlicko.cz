@@ -222,10 +222,10 @@ export default class extends Controller {
         // Check if content overflows (more than 2 lines)
         const list = this.conversationsListTarget;
         // Measurable only while the modal is visible (hidden → scrollHeight 0), so this is
-        // re-run from open(). Expanded lists have no max-height, hence the 60px fallback.
+        // re-run from open(). Expanded lists have no max-height, hence the two-row fallback.
         if (list.offsetParent === null) return;
         const isOverflowing = list.classList.contains('expanded')
-            ? list.scrollHeight > 60
+            ? list.scrollHeight > 64
             : list.scrollHeight > list.clientHeight + 1;
 
         if (isOverflowing && !list.classList.contains('expanded')) {
