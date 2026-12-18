@@ -21,7 +21,12 @@
     "styled-components": "^6.0.0"
   },
   "author": {
-    "name": "Jan Mike\u0161"
+    "name": "Jan Mikeš"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "overrides": {
+    "@strapi/strapi": {
+      "vite": "6.4.6"
+    }
+  }
 }
