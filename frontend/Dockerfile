@@ -4,7 +4,7 @@ ENV APP_ENV="prod" \
     APP_DEBUG=0 \
     PHP_OPCACHE_VALIDATE_TIMESTAMPS=0
 
-RUN rm $PHP_INI_DIR/conf.d/docker-php-ext-xdebug.ini
+RUN rm $PHP_INI_DIR/conf.d/*php-ext-xdebug.ini
 
 COPY conf.d/php.ini $PHP_INI_DIR/conf.d/php-custom.ini
 
