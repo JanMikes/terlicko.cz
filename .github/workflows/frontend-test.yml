@@ -8,6 +8,8 @@ on:
             - '.github/workflows/frontend-*'
 
 env:
+    # The CI image loads Xdebug; nothing here debugs or collects coverage, and it slows every PHP call.
+    XDEBUG_MODE: 'off'
     DATABASE_URL: postgresql://postgres:postgres@postgres:5432/terlicko_test?serverVersion=17.0&charset=utf8
 
 jobs:
